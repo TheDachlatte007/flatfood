@@ -117,3 +117,63 @@ def test_settle_algorithm():
     assert len(transfers) == 2
     assert sum(t.cents for t in transfers) == 100
     assert all(t.to_id == 1 for t in transfers)
+
+
+def test_engine_excel_okt26_comparison():
+    # Real figures from Google Sheets tab "Okt26" (31 days in month):
+    # Annalena 24d (7 NA), Bora 12d (19 NA), Max 27d (4 NA), Tim 9d (22 NA) -> 72 TmM
+    persons = [
+        PersonIn(1, "Annalena", frozenset(["tierisch"])),
+        PersonIn(2, "Bora", frozenset(["tierisch"])),
+        PersonIn(3, "Max", frozenset(["tierisch"])),
+        PersonIn(4, "Tim", frozenset(["tierisch"])),
+    ]
+    days = {1: 24, 2: 12, 3: 27, 4: 9}
+    cats = {1: CategoryIn(1, None, "shared")}
+    items = [
+        ItemIn(1, 10352, 1, buyer_id=1, split_mode="tmm"),
+        ItemIn(2, 5380, 1, buyer_id=2, split_mode="tmm"),
+        ItemIn(3, 32950, 1, buyer_id=3, split_mode="tmm"),
+        ItemIn(4, 11150, 1, buyer_id=4, split_mode="tmm"),
+        # Einkäufe zeitlos: Max 16.49 € split equally across all 4 regardless of days
+        ItemIn(5, 1649, 1, buyer_id=3, split_mode="equal"),
+    ]
+    res = compute_month(persons, days, cats, items)
+    assert res.total_days == 72
+    assert res.in_town_total_cents == 59832
+    assert res.zeitlos_total_cents == 1649
+    assert res.total_cents == 61481
+    assert res.cost_per_tmm == pytest.approx(831.0)
+    # Exact sum invariant
+    assert sum(r.saldo for r in res.persons.values()) == 0
+    # Compare against Excel Okt26 values (within 1 cent rounding tolerance)
+    assert abs(res.persons[1].saldo - (-10004)) <= 1
+    assert abs(res.persons[2].saldo - (-5004)) <= 1
+    assert abs(res.persons[3].saldo - 11750) <= 1
+    assert abs(res.persons[4].saldo - 3259) <= 1
+
+
+def test_engine_vegan_vs_tierisch_quick_schema():
+    persons = [
+        PersonIn(1, "Daniel", frozenset()),
+        PersonIn(2, "Max", frozenset(["tierisch"])),
+        PersonIn(3, "Tim", frozenset(["tierisch"])),
+    ]
+    days = {1: 25, 2: 25, 3: 20}
+    cats = {
+        1: CategoryIn(1, None, "shared"),        # Vegangeld
+        2: CategoryIn(2, "tierisch", "shared"),  # Nicht-Vegangeld
+    }
+    items = [
+        ItemIn(1, 7000, 1, buyer_id=2, split_mode="tmm"),
+        ItemIn(2, 4500, 2, buyer_id=2, split_mode="tmm"),
+    ]
+    res = compute_month(persons, days, cats, items)
+    assert res.persons[1].soll == 2500
+    assert res.persons[1].non_vegan_soll == 0
+    assert res.persons[2].soll == 5000
+    assert res.persons[3].soll == 4000
+    assert res.persons[2].haben == 11500
+    assert res.persons[1].saldo == -2500
+    assert res.persons[3].saldo == -4000
+    assert res.persons[2].saldo == 6500

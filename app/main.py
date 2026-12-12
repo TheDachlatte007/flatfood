@@ -29,6 +29,7 @@ from .services import (
     check_month_id,
     clean_tags,
     confirm_receipt,
+    create_quick_receipt,
     create_receipt,
     current_month,
     ensure_month,
@@ -133,6 +134,19 @@ class ItemPayload(BaseModel):
     qty: float = 1.0
     category_id: int | None = None
     override_persons: list[int] | None = None
+    split_mode: str = "tmm"
+
+
+class QuickReceiptCreate(BaseModel):
+    buyer_id: int
+    month_id: str | None = None
+    store: str | None = None
+    date: str | None = None
+    note: str | None = None
+    split_mode: str = "tmm"  # tmm | equal
+    vegan_cents: int = Field(default=0, ge=0)
+    non_vegan_cents: int = Field(default=0, ge=0)
+    confirm: bool = True
 
 
 class ReceiptUpdatePayload(BaseModel):
@@ -457,7 +471,28 @@ async def api_upload_receipt(
                 parse_error=parse_err,
             )
             if parsed_res:
-                apply_parsed(conn, rid, parsed_res)
+                apply_parsed(conn, rid, parsed_res, selected_month=month_id)
+        return receipt_detail(conn, rid)
+    except ServiceError as se:
+        raise HTTPException(se.status, se.message)
+
+
+@app.post("/api/receipts/quick", dependencies=[Depends(verify_pin)])
+def api_create_quick_receipt(payload: QuickReceiptCreate, conn=Depends(get_db)):
+    try:
+        with conn:
+            rid = create_quick_receipt(
+                conn,
+                buyer_id=payload.buyer_id,
+                month_id=payload.month_id,
+                store=payload.store,
+                date=payload.date,
+                note=payload.note,
+                split_mode=payload.split_mode,
+                vegan_cents=payload.vegan_cents,
+                non_vegan_cents=payload.non_vegan_cents,
+                confirm=payload.confirm,
+            )
         return receipt_detail(conn, rid)
     except ServiceError as se:
         raise HTTPException(se.status, se.message)

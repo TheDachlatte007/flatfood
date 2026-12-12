@@ -97,7 +97,8 @@ CREATE TABLE IF NOT EXISTS item (
     source TEXT NOT NULL DEFAULT 'none',
     match_kind TEXT,
     review INTEGER NOT NULL DEFAULT 0,
-    product_id INTEGER REFERENCES product(id) ON DELETE SET NULL
+    product_id INTEGER REFERENCES product(id) ON DELETE SET NULL,
+    split_mode TEXT NOT NULL DEFAULT 'tmm' CHECK (split_mode IN ('tmm','equal'))
 );
 CREATE INDEX IF NOT EXISTS ix_item_receipt ON item(receipt_id);
 CREATE INDEX IF NOT EXISTS ix_item_product ON item(product_id);
@@ -116,6 +117,7 @@ CREATE TABLE IF NOT EXISTS payment (
 SEED_CATEGORIES = [
     # key, name, description, required_tag, mode, color, sort
     ("basis", "Basis / Vegan", "Pflanzliche Lebensmittel, Grundnahrung, Obst, Gemüse, Gewürze, alkoholfreie Getränke", None, "shared", "#16a34a", 10),
+    ("tierisch", "Nicht-Vegan / Tierisch", "Tierische Produkte (Fleisch, Milch, Eier etc.) – nur für Nicht-Veganer", "tierisch", "shared", "#dc2626", 15),
     ("haushalt", "Drogerie / Haushalt", "Reinigungsmittel, Spülmittel, Küchenpapier, Toilettenpapier, Müllbeutel", None, "shared", "#0891b2", 20),
     ("milch", "Milch (Kuh) & Milchprodukte", "Kuhmilch, Joghurt, Quark, Käse, Butter, Sahne", "milch", "shared", "#ca8a04", 30),
     ("eier", "Eier", "Eier und Produkte mit Ei als Hauptzutat (Eiernudeln)", "ei", "shared", "#ea580c", 40),
@@ -157,11 +159,36 @@ def init_db(db_path: Path, seed_csv: Path | None) -> None:
             conn.execute("INSERT OR IGNORE INTO setting(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
             for k, v in DEFAULT_SETTINGS.items():
                 conn.execute("INSERT OR IGNORE INTO setting(key, value) VALUES (?, ?)", (k, v))
+            # Ensure item.split_mode exists on older databases
+            item_cols = {r[1] for r in conn.execute("PRAGMA table_info(item)").fetchall()}
+            if "split_mode" not in item_cols:
+                conn.execute("ALTER TABLE item ADD COLUMN split_mode TEXT NOT NULL DEFAULT 'tmm'")
             if conn.execute("SELECT COUNT(*) FROM category").fetchone()[0] == 0:
                 conn.executemany(
                     "INSERT INTO category(key, name, description, required_tag, mode, color, sort) VALUES (?,?,?,?,?,?,?)",
                     SEED_CATEGORIES,
                 )
+            # Idempotent migration: add 'tierisch' category and propagate tag to non-vegan persons
+            if not conn.execute("SELECT value FROM setting WHERE key='migration_tierisch_v1'").fetchone():
+                conn.execute(
+                    "INSERT OR IGNORE INTO category(key, name, description, required_tag, mode, color, sort) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (
+                        "tierisch",
+                        "Nicht-Vegan / Tierisch",
+                        "Tierische Produkte (Fleisch, Milch, Eier etc.) – nur für Nicht-Veganer",
+                        "tierisch",
+                        "shared",
+                        "#dc2626",
+                        15,
+                    ),
+                )
+                for p in conn.execute("SELECT id, tags FROM person").fetchall():
+                    tags = loads(p["tags"], []) or []
+                    if any(t in ("fleisch", "milch", "ei") for t in tags) and "tierisch" not in tags:
+                        new_tags = ["tierisch", *tags]
+                        conn.execute("UPDATE person SET tags=? WHERE id=?", (json.dumps(new_tags), p["id"]))
+                conn.execute("INSERT OR REPLACE INTO setting(key, value) VALUES ('migration_tierisch_v1', '1')")
             seeded = conn.execute("SELECT value FROM setting WHERE key='seed_imported'").fetchone()
             if not seeded and seed_csv and seed_csv.is_file():
                 import_seed(conn, seed_csv)

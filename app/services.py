@@ -1,6 +1,7 @@
 """Business logic on top of SQLite (receipts, learning, months, stats)."""
 from __future__ import annotations
 
+import calendar
 import datetime as dt
 import json
 import re
@@ -37,6 +38,12 @@ def check_month_id(month_id: str) -> str:
     if not MONTH_RE.match(month_id or ""):
         raise ServiceError("Ungültiger Monat (erwartet YYYY-MM).")
     return month_id
+
+
+def days_in_month(month_id: str) -> int:
+    check_month_id(month_id)
+    year, month = map(int, month_id.split("-"))
+    return calendar.monthrange(year, month)[1]
 
 
 def ensure_month(conn: sqlite3.Connection, month_id: str) -> dict:
@@ -145,21 +152,90 @@ def _month_for(date: str | None) -> str:
 def create_receipt(conn: sqlite3.Connection, *, buyer_id: int | None, store: str | None = None, date: str | None = None,
                    total_cents: int | None = None, month_id: str | None = None, image_path: str | None = None,
                    image_sha256: str | None = None, parser: str | None = None, parse_error: str | None = None,
-                   raw_json: str | None = None) -> int:
+                   raw_json: str | None = None, note: str | None = None) -> int:
     month_id = month_id or _month_for(date)
     ensure_month(conn, month_id)
     assert_open(conn, month_id)
     if buyer_id is not None and not conn.execute("SELECT 1 FROM person WHERE id=?", (buyer_id,)).fetchone():
         raise ServiceError("Käufer unbekannt.")
     cur = conn.execute(
-        "INSERT INTO receipt(month_id, store, date, total_cents, buyer_id, image_path, image_sha256, parser, parse_error, raw_json) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (month_id, store, date, total_cents, buyer_id, image_path, image_sha256, parser, parse_error, raw_json),
+        "INSERT INTO receipt(month_id, store, date, total_cents, buyer_id, image_path, image_sha256, parser, parse_error, raw_json, note) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (month_id, store, date, total_cents, buyer_id, image_path, image_sha256, parser, parse_error, raw_json, note),
     )
     return cur.lastrowid
 
 
-def apply_parsed(conn: sqlite3.Connection, receipt_id: int, parsed: ParsedReceipt) -> None:
+def _category_id_by_keys(conn: sqlite3.Connection, *keys: str) -> int:
+    cats = {c["key"]: c["id"] for c in list_categories(conn)}
+    for key in keys:
+        if key in cats:
+            return cats[key]
+    return default_category_id(conn)
+
+
+def create_quick_receipt(
+    conn: sqlite3.Connection,
+    *,
+    buyer_id: int | None,
+    month_id: str | None = None,
+    store: str | None = None,
+    date: str | None = None,
+    note: str | None = None,
+    split_mode: str = "tmm",
+    vegan_cents: int = 0,
+    non_vegan_cents: int = 0,
+    confirm: bool = True,
+) -> int:
+    """Create a receipt directly from Vegangeld + Nicht-Vegangeld totals."""
+    if buyer_id is None:
+        raise ServiceError("Bitte zuerst den Käufer auswählen.")
+    if vegan_cents < 0 or non_vegan_cents < 0:
+        raise ServiceError("Beträge dürfen nicht negativ sein.")
+    total_cents = vegan_cents + non_vegan_cents
+    if total_cents <= 0:
+        raise ServiceError("Bitte mindestens Vegangeld oder Nicht-Vegangeld größer 0,00 € eingeben.")
+    if split_mode not in ("tmm", "equal"):
+        raise ServiceError("Ungültiger Aufteilungsmodus (erwartet 'tmm' oder 'equal').")
+    if date and not DATE_RE.match(date):
+        raise ServiceError("Datum muss YYYY-MM-DD sein.")
+
+    rid = create_receipt(
+        conn,
+        buyer_id=buyer_id,
+        store=(store or "").strip() or None,
+        date=date or None,
+        total_cents=total_cents,
+        month_id=month_id,
+        parser="quick",
+        note=(note or "").strip() or None,
+    )
+
+    basis_id = _category_id_by_keys(conn, "basis")
+    tierisch_id = _category_id_by_keys(conn, "tierisch", "fleisch")
+    pos = 0
+    if vegan_cents > 0:
+        name = "Vegangeld (Zeitlos)" if split_mode == "equal" else "Vegangeld"
+        conn.execute(
+            "INSERT INTO item(receipt_id, pos, name, norm_name, qty, price_cents, category_id, suggested_category_id, "
+            "source, match_kind, review, product_id, split_mode) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (rid, pos, name, normalize(name), 1.0, vegan_cents, basis_id, basis_id, "manual", None, 0, None, split_mode),
+        )
+        pos += 1
+    if non_vegan_cents > 0:
+        name = "Nicht-Vegangeld (Zeitlos)" if split_mode == "equal" else "Nicht-Vegangeld (Tierisch)"
+        conn.execute(
+            "INSERT INTO item(receipt_id, pos, name, norm_name, qty, price_cents, category_id, suggested_category_id, "
+            "source, match_kind, review, product_id, split_mode) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (rid, pos, name, normalize(name), 1.0, non_vegan_cents, tierisch_id, tierisch_id, "manual", None, 0, None, split_mode),
+        )
+
+    if confirm:
+        conn.execute("UPDATE receipt SET status='confirmed', confirmed_at=? WHERE id=?", (now_iso(), rid))
+    return rid
+
+
+def apply_parsed(conn: sqlite3.Connection, receipt_id: int, parsed: ParsedReceipt, *, selected_month: str | None = None) -> None:
     """Replace a draft's header/items with parser output, running the matcher."""
     cats = {c["key"]: c["id"] for c in list_categories(conn)}
     default_cat = default_category_id(conn)
@@ -167,7 +243,7 @@ def apply_parsed(conn: sqlite3.Connection, receipt_id: int, parsed: ParsedReceip
     rec = conn.execute("SELECT * FROM receipt WHERE id=?", (receipt_id,)).fetchone()
     store = parsed.store or rec["store"]
     date = parsed.date or rec["date"]
-    month_id = _month_for(date) if parsed.date else rec["month_id"]
+    month_id = selected_month or (_month_for(date) if parsed.date else rec["month_id"])
     ensure_month(conn, month_id)
     assert_open(conn, month_id)
     total = to_cents(parsed.total) if parsed.total is not None else None
@@ -246,20 +322,21 @@ def update_receipt(conn: sqlite3.Connection, receipt_id: int, data: dict[str, An
                     cat_id = cls["category_id"]
             if cat_id not in valid_cats:
                 raise ServiceError(f"Ungültige Kategorie für '{name}'.")
+            split_mode = "equal" if it.get("split_mode") == "equal" else "tmm"
             values = (pos, name, normalize(name), float(it.get("qty") or 1), price, cat_id,
                       meta["suggested_category_id"], json.dumps(override) if override else None,
-                      meta["source"], meta["match_kind"], 0, meta["product_id"])
+                      meta["source"], meta["match_kind"], 0, meta["product_id"], split_mode)
             if old:
                 conn.execute(
                     "UPDATE item SET pos=?, name=?, norm_name=?, qty=?, price_cents=?, category_id=?, suggested_category_id=?, "
-                    "override_persons=?, source=?, match_kind=?, review=?, product_id=? WHERE id=?",
+                    "override_persons=?, source=?, match_kind=?, review=?, product_id=?, split_mode=? WHERE id=?",
                     (*values, old["id"]),
                 )
                 keep.add(old["id"])
             else:
                 cur = conn.execute(
                     "INSERT INTO item(receipt_id, pos, name, norm_name, qty, price_cents, category_id, suggested_category_id, "
-                    "override_persons, source, match_kind, review, product_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "override_persons, source, match_kind, review, product_id, split_mode) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (receipt_id, *values),
                 )
                 keep.add(cur.lastrowid)
@@ -398,10 +475,15 @@ def list_receipts(conn: sqlite3.Connection, *, month: str | None = None, store: 
         where.append("(lower(IFNULL(r.store,'')) LIKE ? OR lower(IFNULL(r.note,'')) LIKE ? OR EXISTS (SELECT 1 FROM item i WHERE i.receipt_id=r.id AND lower(i.name) LIKE ?))")
         params += [f"%{q.lower()}%"] * 3
     sql = (
-        "SELECT r.id, r.month_id, r.store, r.date, r.total_cents, r.buyer_id, r.status, r.created_at, r.note, "
+        "SELECT r.id, r.month_id, r.store, r.date, r.total_cents, r.buyer_id, r.status, r.created_at, r.note, r.parser, "
         "(r.image_path IS NOT NULL) AS has_image, p.name AS buyer_name, p.color AS buyer_color, "
         "(SELECT COUNT(*) FROM item i WHERE i.receipt_id=r.id) AS item_count, "
-        "(SELECT IFNULL(SUM(i.price_cents),0) FROM item i WHERE i.receipt_id=r.id) AS items_sum_cents "
+        "(SELECT IFNULL(SUM(i.price_cents),0) FROM item i WHERE i.receipt_id=r.id) AS items_sum_cents, "
+        "(SELECT IFNULL(SUM(i.price_cents),0) FROM item i JOIN category c ON c.id=i.category_id "
+        " WHERE i.receipt_id=r.id AND c.mode='shared' AND c.required_tag IS NULL) AS vegan_cents, "
+        "(SELECT IFNULL(SUM(i.price_cents),0) FROM item i JOIN category c ON c.id=i.category_id "
+        " WHERE i.receipt_id=r.id AND c.mode='shared' AND c.required_tag IS NOT NULL) AS non_vegan_cents, "
+        "(SELECT IFNULL(SUM(i.price_cents),0) FROM item i WHERE i.receipt_id=r.id AND COALESCE(i.split_mode,'tmm')='equal') AS zeitlos_cents "
         "FROM receipt r LEFT JOIN person p ON p.id=r.buyer_id"
     )
     if where:
@@ -423,21 +505,35 @@ def presence_map(conn: sqlite3.Connection, month_id: str) -> dict[int, int]:
 
 
 def month_result(conn: sqlite3.Connection, month_id: str):
-    persons_rows = list_persons(conn)
-    persons = [PersonIn(id=p["id"], name=p["name"], tags=frozenset(p["tags"])) for p in persons_rows]
+    all_persons_rows = list_persons(conn)
+    days = presence_map(conn, month_id)
     cats = {c["id"]: CategoryIn(id=c["id"], required_tag=c["required_tag"] or None, mode=c["mode"]) for c in list_categories(conn)}
     items = [
-        ItemIn(id=r["id"], receipt_id=r["receipt_id"], price_cents=r["price_cents"], category_id=r["category_id"],
-               buyer_id=r["buyer_id"], override_persons=tuple(loads(r["override_persons"], []) or []) or None)
+        ItemIn(
+            id=r["id"],
+            receipt_id=r["receipt_id"],
+            price_cents=r["price_cents"],
+            category_id=r["category_id"],
+            buyer_id=r["buyer_id"],
+            override_persons=tuple(loads(r["override_persons"], []) or []) or None,
+            split_mode=r["split_mode"] or "tmm",
+        )
         for r in conn.execute(
-            "SELECT i.id, i.receipt_id, i.price_cents, i.category_id, i.override_persons, r.buyer_id FROM item i "
+            "SELECT i.id, i.receipt_id, i.price_cents, i.category_id, i.override_persons, "
+            "COALESCE(i.split_mode, 'tmm') AS split_mode, r.buyer_id FROM item i "
             "JOIN receipt r ON r.id=i.receipt_id WHERE r.month_id=? AND r.status='confirmed' ORDER BY i.id",
             (month_id,),
         )
     ]
     payments = [PaymentIn(r["from_id"], r["to_id"], r["cents"]) for r in conn.execute(
         "SELECT from_id, to_id, cents FROM payment WHERE month_id=?", (month_id,))]
-    return compute_month(persons, presence_map(conn, month_id), cats, items, payments), persons_rows
+    involved_ids = set(days.keys()) | {i.buyer_id for i in items if i.buyer_id is not None}
+    for pay in payments:
+        involved_ids.add(pay.from_id)
+        involved_ids.add(pay.to_id)
+    active_rows = [p for p in all_persons_rows if p["active"] or p["id"] in involved_ids]
+    persons = [PersonIn(id=p["id"], name=p["name"], tags=frozenset(p["tags"])) for p in active_rows]
+    return compute_month(persons, days, cats, items, payments), all_persons_rows
 
 
 def month_summary(conn: sqlite3.Connection, month_id: str) -> dict:
@@ -446,14 +542,22 @@ def month_summary(conn: sqlite3.Connection, month_id: str) -> dict:
     result, persons_rows = month_result(conn, month_id)
     pmap = {p["id"]: p for p in persons_rows}
     days = presence_map(conn, month_id)
+    dim = days_in_month(month_id)
     persons_out = []
     for p in persons_rows:
-        r = result.persons[p["id"]]
+        r = result.persons.get(p["id"])
+        if r is None:
+            continue
         if not p["active"] and r.days == 0 and r.haben == 0 and r.soll == 0 and r.paid == 0 and r.received == 0 and r.private == 0:
             continue
         persons_out.append({
             "id": p["id"], "name": p["name"], "color": p["color"], "tags": p["tags"], "active": p["active"],
-            "days": r.days, "days_set": p["id"] in days, "soll": r.soll, "haben": r.haben, "private": r.private,
+            "days": r.days, "days_na": max(0, dim - r.days), "days_set": p["id"] in days,
+            "soll": r.soll, "haben": r.haben, "private": r.private,
+            "in_town_haben": r.in_town_haben, "in_town_soll": r.in_town_soll,
+            "zeitlos_haben": r.zeitlos_haben, "zeitlos_soll": r.zeitlos_soll, "zeitlos_saldo": r.zeitlos_saldo,
+            "vegan_haben": r.vegan_haben, "vegan_soll": r.vegan_soll,
+            "non_vegan_haben": r.non_vegan_haben, "non_vegan_soll": r.non_vegan_soll,
             "paid": r.paid, "received": r.received, "saldo_before_payments": r.saldo_before_payments, "saldo": r.saldo,
             "by_category": {str(k): v for k, v in r.by_category.items()},
         })
@@ -467,11 +571,17 @@ def month_summary(conn: sqlite3.Connection, month_id: str) -> dict:
         "status": month["status"] if month else "open",
         "closed_at": month["closed_at"] if month else None,
         "exists": bool(month),
+        "days_in_month": dim,
         "persons": persons_out,
         "total_cents": result.total_cents,
+        "in_town_total_cents": result.in_town_total_cents,
+        "zeitlos_total_cents": result.zeitlos_total_cents,
+        "vegan_total_cents": result.vegan_total_cents,
+        "non_vegan_total_cents": result.non_vegan_total_cents,
         "private_cents": result.private_cents,
         "total_days": result.total_days,
         "cost_per_tmm": result.cost_per_tmm,
+        "vegan_cost_per_tmm": result.vegan_cost_per_tmm,
         "category_totals": {str(k): v for k, v in result.category_totals.items()},
         "category_tmm": {str(k): v for k, v in result.category_tmm.items()},
         "transfers": [{"from_id": t.from_id, "to_id": t.to_id, "cents": t.cents,

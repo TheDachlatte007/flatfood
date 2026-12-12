@@ -64,39 +64,6 @@ async function api(path, options = {}) {
 }
 
 // -----------------------------------------------------------------------------
-// Image Downscaling (Canvas)
-// -----------------------------------------------------------------------------
-
-async function downscaleImage(file, maxDimension = 1600) {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        let { width, height } = img;
-        if (width > maxDimension || height > maxDimension) {
-          if (width > height) {
-            height = Math.round((height * maxDimension) / width);
-            width = maxDimension;
-          } else {
-            width = Math.round((width * maxDimension) / height);
-            height = maxDimension;
-          }
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, width, height);
-        canvas.toBlob((blob) => resolve(blob || file), 'image/jpeg', 0.85);
-      };
-      img.src = e.target.result;
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
-// -----------------------------------------------------------------------------
 // Router & Initialization
 // -----------------------------------------------------------------------------
 
@@ -114,6 +81,10 @@ function navigate(viewName) {
 
   // Load view data in background
   if (clean === 'dashboard') loadDashboard();
+  if (clean === 'capture') {
+    showQuickCapture();
+    refreshQuickCaptureForm();
+  }
   if (clean === 'receipts') loadReceipts();
   if (clean === 'products') loadProducts();
   if (clean === 'stats') loadStats();
@@ -159,24 +130,59 @@ async function reloadPersonsAndCategories() {
   if (firstRun) {
     firstRun.style.display = persons.length === 0 ? 'block' : 'none';
   }
+
+  // Populate buyer selects
+  const quickBuyer = document.getElementById('quick-buyer');
+  if (quickBuyer) {
+    const prev = quickBuyer.value;
+    quickBuyer.innerHTML = '<option value="">-- Käufer wählen --</option>';
+    persons.filter((p) => p.active).forEach((p) => {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      if (String(p.id) === String(prev)) opt.selected = true;
+      quickBuyer.appendChild(opt);
+    });
+  }
+
+  const filterBuyer = document.getElementById('filter-receipt-buyer');
+  if (filterBuyer) {
+    const prev = filterBuyer.value;
+    filterBuyer.innerHTML = '<option value="">Alle Käufer</option>';
+    persons.forEach((p) => {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      if (String(p.id) === String(prev)) opt.selected = true;
+      filterBuyer.appendChild(opt);
+    });
+  }
+
+  const filterCat = document.getElementById('filter-product-cat');
+  if (filterCat) {
+    const prev = filterCat.value;
+    filterCat.innerHTML = '<option value="">Alle Kategorien</option>';
+    categories.forEach((c) => {
+      const opt = document.createElement('option');
+      opt.value = c.id;
+      opt.textContent = c.name;
+      if (String(c.id) === String(prev)) opt.selected = true;
+      filterCat.appendChild(opt);
+    });
+  }
 }
 
 async function updateMonthSelector() {
   const months = await api('/api/months');
   const sel = document.getElementById('month-selector');
-  sel.innerHTML = '';
-  months.forEach((m) => {
-    const opt = document.createElement('option');
-    opt.value = m.id;
-    opt.textContent = `${m.id} ${m.status === 'closed' ? '🔒' : ''}`;
-    sel.appendChild(opt);
-  });
-  if (months.some((m) => m.id === state.currentMonth)) {
-    sel.value = state.currentMonth;
-  } else if (months.length > 0) {
-    state.currentMonth = months[0].id;
-    sel.value = state.currentMonth;
-  }
+  sel.value = state.currentMonth;
+  const list = document.getElementById('known-months');
+  list.replaceChildren(...months.map(m => {
+    const option = document.createElement('option');
+    option.value = m.id;
+    option.label = m.status === 'closed' ? 'Abgeschlossen' : 'Offen';
+    return option;
+  }));
 }
 
 // -----------------------------------------------------------------------------
@@ -190,6 +196,7 @@ async function loadDashboard() {
     renderDashboardKPIs(month);
     renderTransfers(month);
     renderPersonCards(month);
+    renderExcelTable(month);
     renderCategoryBars(month);
   } catch (err) {
     console.error(err);
@@ -198,17 +205,36 @@ async function loadDashboard() {
 
 function renderDashboardKPIs(month) {
   document.getElementById('kpi-total').textContent = fmtEur(month.total_cents);
-  document.getElementById('kpi-receipts-count').textContent = `${month.receipts_confirmed} Belege (${month.receipts_draft} Entwürfe)`;
+  const poolParts = [`${month.receipts_confirmed} Belege`];
+  if (month.receipts_draft > 0) {
+    poolParts.push(`${month.receipts_draft} Entwürfe`);
+  }
+  if (month.zeitlos_total_cents > 0) {
+    poolParts.push(`In-Town ${fmtEur(month.in_town_total_cents)} · Zeitlos ${fmtEur(month.zeitlos_total_cents)}`);
+  }
+  document.getElementById('kpi-receipts-count').textContent = poolParts.join(' · ');
+
   document.getElementById('kpi-days').textContent = month.total_days;
+  const daysSub = document.getElementById('kpi-days-sub');
+  if (daysSub && month.days_in_month) {
+    daysSub.textContent = `${month.days_in_month} Tage im Monat`;
+  }
 
   const tmmElem = document.getElementById('kpi-tmm');
+  const tmmRefElem = document.getElementById('kpi-tmm-ref');
   if (month.cost_per_tmm !== null && month.cost_per_tmm !== undefined) {
     const tmmCents = Math.round(month.cost_per_tmm);
     tmmElem.textContent = fmtEur(tmmCents);
     tmmElem.style.color = tmmCents <= month.reference_tmm_cents ? '#22c55e' : '#f59e0b';
+    if (tmmRefElem && month.vegan_cost_per_tmm !== null && month.vegan_cost_per_tmm !== undefined) {
+      tmmRefElem.textContent = `Vegan: ${fmtEur(Math.round(month.vegan_cost_per_tmm))} · Ref: ${fmtEur(month.reference_tmm_cents)}`;
+    }
   } else {
     tmmElem.textContent = '-';
     tmmElem.style.color = 'var(--text)';
+    if (tmmRefElem) {
+      tmmRefElem.textContent = `Ref: ${fmtEur(month.reference_tmm_cents)}`;
+    }
   }
 
   const statusElem = document.getElementById('kpi-status');
@@ -255,6 +281,42 @@ function renderTransfers(month) {
       openPaymentModal(btn.dataset.from, btn.dataset.to, btn.dataset.amount);
     };
   });
+
+  const payList = document.getElementById('payments-list');
+  if (payList) {
+    if (!month.payments || month.payments.length === 0) {
+      payList.style.display = 'none';
+      payList.innerHTML = '';
+    } else {
+      const nameById = Object.fromEntries((month.persons || []).map((p) => [p.id, p.name]));
+      payList.style.display = 'block';
+      payList.innerHTML = '<div style="font-size:0.78rem; color:var(--text-muted); margin-bottom:6px; font-weight:600;">Bereits verbuchte Zahlungen:</div>';
+      month.payments.forEach((pay) => {
+        const row = document.createElement('div');
+        row.className = 'transfer-item';
+        row.style.marginBottom = '6px';
+        row.style.padding = '8px 12px';
+        row.innerHTML = `
+          <div style="font-size:0.86rem;">
+            💶 <strong>${escapeHtml(nameById[pay.from_id] || `#${pay.from_id}`)}</strong> ➔ <strong>${escapeHtml(nameById[pay.to_id] || `#${pay.to_id}`)}</strong>
+            ${pay.note ? `<span style="color:var(--text-muted);">(${escapeHtml(pay.note)})</span>` : ''}
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span style="font-weight:700; color:#22c55e;">${fmtEur(pay.cents)}</span>
+            <button class="btn btn-secondary btn-sm btn-del-pay" title="Zahlung stornieren">🗑️</button>
+          </div>
+        `;
+        row.querySelector('.btn-del-pay').onclick = async () => {
+          if (confirm('Diese verbuchte Zahlung wieder löschen?')) {
+            await api(`/api/payments/${pay.id}`, { method: 'DELETE' });
+            toast('Zahlung gelöscht.', 'info');
+            loadDashboard();
+          }
+        };
+        payList.appendChild(row);
+      });
+    }
+  }
 }
 
 function renderPersonCards(month) {
@@ -273,20 +335,95 @@ function renderPersonCards(month) {
       <div class="person-header">
         <span class="person-name">
           <span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:${p.color};"></span>
-          ${p.name}
+          ${escapeHtml(p.name)}
         </span>
         <span class="person-saldo ${saldoClass}">${p.saldo > 0 ? '+' : ''}${fmtEur(p.saldo)}</span>
       </div>
       <div class="person-details">
-        <span>📅 ${p.days} Tage</span>
-        <span>🛒 Gekauft: ${fmtEur(p.haben)}</span>
-        <span>🍽️ Soll: ${fmtEur(p.soll)}</span>
+        <span>📅 ${p.days} da (${p.days_na ?? 0} NA)</span>
+        <span>🛒 Ausgelegt: ${fmtEur(p.haben)}</span>
+        <span>🍽️ Anteil: ${fmtEur(p.soll)}</span>
         ${p.private > 0 ? `<span>🔒 Privat: ${fmtEur(p.private)}</span>` : ''}
       </div>
+      ${(p.vegan_haben > 0 || p.non_vegan_haben > 0) ? `
+      <div class="person-details" style="font-size:0.76rem; opacity:0.9;">
+        <span>🌱 Vegan ausgelegt: ${fmtEur(p.vegan_haben)}</span>
+        <span>🥩 Tierisch ausgelegt: ${fmtEur(p.non_vegan_haben)}</span>
+      </div>` : ''}
       ${tagsHtml ? `<div class="person-tags">${tagsHtml}</div>` : ''}
     `;
     container.appendChild(card);
   });
+}
+
+function renderExcelTable(month) {
+  const tbody = document.getElementById('excel-summary-body');
+  const tfoot = document.getElementById('excel-summary-foot');
+  const meta = document.getElementById('excel-table-meta');
+  if (!tbody || !tfoot) return;
+
+  tbody.innerHTML = '';
+  tfoot.innerHTML = '';
+
+  if (meta) {
+    const tmmStr = month.cost_per_tmm !== null && month.cost_per_tmm !== undefined
+      ? `${fmtEur(Math.round(month.cost_per_tmm))}/TmM`
+      : '-';
+    meta.textContent = `${month.days_in_month || 30} Tage/Monat · TmM: ${month.total_days} · ${tmmStr}`;
+  }
+
+  let sumNa = 0;
+  let sumDays = 0;
+  let sumInTownHaben = 0;
+  let sumInTownSoll = 0;
+  let sumZeitlosSaldo = 0;
+  let sumSaldo = 0;
+
+  month.persons.forEach((p) => {
+    const na = p.days_na ?? 0;
+    const zeitlosSaldo = p.zeitlos_saldo ?? 0;
+    const saldoBeforePay = p.saldo_before_payments ?? p.saldo;
+    sumNa += na;
+    sumDays += p.days;
+    sumInTownHaben += p.in_town_haben ?? p.haben;
+    sumInTownSoll += p.in_town_soll ?? p.soll;
+    sumZeitlosSaldo += zeitlosSaldo;
+    sumSaldo += saldoBeforePay;
+
+    const saldoClass = saldoBeforePay > 0 ? 'saldo-positive' : saldoBeforePay < 0 ? 'saldo-negative' : 'saldo-zero';
+    const zeitlosClass = zeitlosSaldo > 0 ? 'saldo-positive' : zeitlosSaldo < 0 ? 'saldo-negative' : '';
+
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td style="font-weight:700;">
+        <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${p.color}; margin-right:6px;"></span>${escapeHtml(p.name)}
+      </td>
+      <td style="text-align:right; color:var(--text-muted);">${na}</td>
+      <td style="text-align:right; font-weight:600;">${p.days}</td>
+      <td style="text-align:right;">
+        <div>${fmtEur(p.in_town_haben ?? p.haben)}</div>
+        <div style="font-size:0.72rem; color:var(--text-muted);">🌱 ${fmtEur(p.vegan_haben || 0)} · 🥩 ${fmtEur(p.non_vegan_haben || 0)}</div>
+      </td>
+      <td style="text-align:right;">${fmtEur(p.in_town_soll ?? p.soll)}</td>
+      <td style="text-align:right;" class="${zeitlosClass}">${zeitlosSaldo > 0 ? '+' : ''}${fmtEur(zeitlosSaldo)}</td>
+      <td style="text-align:right; font-weight:800;" class="${saldoClass}">${saldoBeforePay > 0 ? '+' : ''}${fmtEur(saldoBeforePay)}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+
+  const trFoot = document.createElement('tr');
+  trFoot.style.background = 'rgba(255,255,255,0.03)';
+  trFoot.style.fontWeight = '700';
+  trFoot.innerHTML = `
+    <td>Kontrollsumme</td>
+    <td style="text-align:right; color:var(--text-muted);">${sumNa}</td>
+    <td style="text-align:right;">${sumDays}</td>
+    <td style="text-align:right;">${fmtEur(sumInTownHaben)}</td>
+    <td style="text-align:right;">${fmtEur(sumInTownSoll)}</td>
+    <td style="text-align:right;">${fmtEur(month.zeitlos_total_cents || 0)}</td>
+    <td style="text-align:right;">${fmtEur(sumSaldo)}</td>
+  `;
+  tfoot.appendChild(trFoot);
 }
 
 function renderCategoryBars(month) {
@@ -315,71 +452,106 @@ function renderCategoryBars(month) {
 }
 
 // -----------------------------------------------------------------------------
-// 2. Capture & Review View
+// 2. Capture & Review View (Quick Entry without Scan + Optional Detail Editor)
 // -----------------------------------------------------------------------------
 
-function setupCaptureHandlers() {
-  const fileInput = document.getElementById('file-input');
-  const btnCamera = document.getElementById('btn-camera');
-  const dropzone = document.getElementById('dropzone');
-  const btnManual = document.getElementById('btn-manual-receipt');
-
-  btnCamera.onclick = () => fileInput.click();
-  fileInput.onchange = (e) => {
-    if (e.target.files && e.target.files[0]) {
-      uploadReceiptFile(e.target.files[0]);
-    }
-  };
-
-  dropzone.ondragover = (e) => {
-    e.preventDefault();
-    dropzone.classList.add('dragover');
-  };
-  dropzone.ondragleave = () => dropzone.classList.remove('dragover');
-  dropzone.ondrop = (e) => {
-    e.preventDefault();
-    dropzone.classList.remove('dragover');
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      uploadReceiptFile(e.dataTransfer.files[0]);
-    }
-  };
-
-  btnManual.onclick = async () => {
-    try {
-      const rec = await api('/api/receipts/manual', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ month_id: state.currentMonth })
-      });
-      loadReceiptIntoReview(rec);
-    } catch (e) {}
-  };
+function showQuickCapture() {
+  state.currentReceipt = null;
+  const review = document.getElementById('review-container');
+  const box = document.getElementById('capture-upload-box');
+  if (review) review.style.display = 'none';
+  if (box) box.style.display = 'block';
 }
 
-async function uploadReceiptFile(file) {
-  const spinner = document.getElementById('upload-spinner');
-  const dropzone = document.getElementById('dropzone');
-  spinner.style.display = 'block';
-  dropzone.style.display = 'none';
+function refreshQuickCaptureForm() {
+  const badge = document.getElementById('quick-month-badge');
+  if (badge) {
+    badge.textContent = `Monat: ${state.currentMonth}`;
+  }
+  updateQuickTotalDisplay();
+}
 
-  try {
-    const downscaledBlob = await downscaleImage(file, 1600);
-    const formData = new FormData();
-    formData.append('image', downscaledBlob, file.name);
-    formData.append('month_id', state.currentMonth);
+function updateQuickTotalDisplay() {
+  const veganEl = document.getElementById('quick-vegan');
+  const nonVeganEl = document.getElementById('quick-non-vegan');
+  const totalEl = document.getElementById('quick-total-display');
+  if (!veganEl || !nonVeganEl || !totalEl) return;
+  const totalCents = parseCents(veganEl.value) + parseCents(nonVeganEl.value);
+  totalEl.textContent = fmtEur(totalCents);
+}
 
-    const rec = await api('/api/receipts/upload', {
-      method: 'POST',
-      body: formData
-    });
+function setupCaptureHandlers() {
+  const veganInput = document.getElementById('quick-vegan');
+  const nonVeganInput = document.getElementById('quick-non-vegan');
+  const btnQuickSubmit = document.getElementById('btn-quick-submit');
+  const btnManual = document.getElementById('btn-manual-receipt');
 
-    loadReceiptIntoReview(rec);
-    toast('Kassenbon erfolgreich verarbeitet!', 'success');
-  } catch (err) {
-    toast('Fehler beim Hochladen / Parsen.', 'error');
-  } finally {
-    spinner.style.display = 'none';
-    dropzone.style.display = 'flex';
+  if (veganInput) veganInput.oninput = updateQuickTotalDisplay;
+  if (nonVeganInput) nonVeganInput.oninput = updateQuickTotalDisplay;
+
+  if (btnQuickSubmit) {
+    btnQuickSubmit.onclick = async () => {
+      const buyerId = parseInt(document.getElementById('quick-buyer').value) || null;
+      if (!buyerId) {
+        toast('Bitte zuerst den Käufer auswählen.', 'error');
+        return;
+      }
+      const veganCents = parseCents(veganInput.value);
+      const nonVeganCents = parseCents(nonVeganInput.value);
+      if (veganCents < 0 || nonVeganCents < 0) {
+        toast('Beträge dürfen nicht negativ sein.', 'error');
+        return;
+      }
+      if (veganCents + nonVeganCents <= 0) {
+        toast('Bitte mindestens Vegangeld oder Nicht-Vegangeld eingeben.', 'error');
+        return;
+      }
+      const payload = {
+        buyer_id: buyerId,
+        month_id: state.currentMonth,
+        split_mode: document.getElementById('quick-split-mode').value || 'tmm',
+        store: document.getElementById('quick-store').value.trim() || null,
+        date: document.getElementById('quick-date').value || null,
+        note: document.getElementById('quick-note').value.trim() || null,
+        vegan_cents: veganCents,
+        non_vegan_cents: nonVeganCents,
+        confirm: true
+      };
+
+      const rec = await api('/api/receipts/quick', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      state.currentMonth = rec.month_id;
+      await updateMonthSelector();
+      veganInput.value = '';
+      nonVeganInput.value = '';
+      document.getElementById('quick-store').value = '';
+      document.getElementById('quick-note').value = '';
+      updateQuickTotalDisplay();
+      toast(`Beleg über ${fmtEur(rec.total_cents)} gespeichert & verbucht!`, 'success');
+    };
+  }
+
+  if (btnManual) {
+    btnManual.onclick = async () => {
+      try {
+        const rec = await api('/api/receipts/manual?' + new URLSearchParams({ month_id: state.currentMonth }), {
+          method: 'POST'
+        });
+        loadReceiptIntoReview(rec);
+      } catch (e) {}
+    };
+  }
+
+  const btnBackQuick = document.getElementById('btn-back-to-quick');
+  if (btnBackQuick) {
+    btnBackQuick.onclick = () => {
+      showQuickCapture();
+      refreshQuickCaptureForm();
+    };
   }
 }
 
@@ -454,6 +626,7 @@ function renderReviewItemsTable(items) {
       catOptions += `<option value="${c.id}" ${item.category_id === c.id ? 'selected' : ''}>${c.name}</option>`;
     });
 
+    const splitMode = item.split_mode === 'equal' ? 'equal' : 'tmm';
     tr.innerHTML = `
       <td>
         <input type="text" class="form-control item-name" value="${escapeHtml(item.name)}" style="font-size:0.86rem; padding:4px 6px;">
@@ -464,6 +637,12 @@ function renderReviewItemsTable(items) {
       <td>
         <select class="form-control item-category" style="font-size:0.86rem; padding:4px 6px;">
           ${catOptions}
+        </select>
+      </td>
+      <td>
+        <select class="form-control item-split-mode" style="font-size:0.82rem; padding:4px 6px;">
+          <option value="tmm" ${splitMode === 'tmm' ? 'selected' : ''}>In-Town (Tage)</option>
+          <option value="equal" ${splitMode === 'equal' ? 'selected' : ''}>Zeitlos (alle)</option>
         </select>
       </td>
       <td>
@@ -509,13 +688,16 @@ function getReviewPayload() {
     const name = tr.querySelector('.item-name').value.trim();
     const price_cents = parseCents(tr.querySelector('.item-price').value);
     const category_id = parseInt(tr.querySelector('.item-category').value);
+    const splitEl = tr.querySelector('.item-split-mode');
+    const split_mode = splitEl ? splitEl.value : 'tmm';
     if (name) {
-      items.push({ id, name, price_cents, category_id, qty: 1.0 });
+      items.push({ id, name, price_cents, category_id, split_mode, qty: 1.0 });
     }
   });
 
   const totalStr = document.getElementById('review-total').value;
   return {
+    month_id: state.currentReceipt.month_id,
     store: document.getElementById('review-store').value.trim(),
     date: document.getElementById('review-date').value || null,
     buyer_id: parseInt(document.getElementById('review-buyer').value) || null,
@@ -558,16 +740,23 @@ async function loadReceipts() {
       ? '<span class="tag-badge" style="background:#16a34a; color:#fff;">Bestätigt</span>'
       : '<span class="tag-badge" style="background:#f59e0b; color:#fff;">Entwurf</span>';
 
+    const veganPart = r.vegan_cents ? `<span style="color:#4ade80;">🌱 ${fmtEur(r.vegan_cents)}</span>` : '';
+    const nonVeganPart = r.non_vegan_cents ? `<span style="color:#fca5a5;">🥩 ${fmtEur(r.non_vegan_cents)}</span>` : '';
+    const zeitlosBadge = r.zeitlos_cents > 0 ? '<span class="tag-badge" style="background:#0284c7; color:#fff;">Zeitlos</span>' : '';
+
     div.innerHTML = `
       <div>
-        <div style="font-weight:700; font-size:0.96rem; display:flex; align-items:center; gap:6px;">
-          ${escapeHtml(r.store || 'Unbekanntes Geschäft')}
+        <div style="font-weight:700; font-size:0.96rem; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+          ${escapeHtml(r.store || r.note || 'WG-Beleg')}
+          ${zeitlosBadge}
           ${r.has_image ? '<span title="Foto vorhanden">🖼️</span>' : ''}
         </div>
-        <div style="font-size:0.8rem; color:var(--text-muted); display:flex; gap:8px; margin-top:2px;">
+        <div style="font-size:0.8rem; color:var(--text-muted); display:flex; gap:8px; margin-top:2px; flex-wrap:wrap;">
           <span>📅 ${r.date || r.created_at.slice(0, 10)}</span>
-          <span>👤 ${r.buyer_name || 'Kein Käufer'}</span>
-          <span>🛒 ${r.item_count} Posten</span>
+          <span>👤 ${escapeHtml(r.buyer_name || 'Kein Käufer')}</span>
+          ${veganPart}
+          ${nonVeganPart}
+          ${(!veganPart && !nonVeganPart) ? `<span>🛒 ${r.item_count} Posten</span>` : ''}
         </div>
       </div>
       <div style="display:flex; align-items:center; gap:10px;">
@@ -578,7 +767,8 @@ async function loadReceipts() {
 
     div.onclick = async () => {
       const detail = await api(`/api/receipts/${r.id}`);
-      window.location.hash = '#capture';
+      history.replaceState(null, '', '#capture');
+      navigate('capture');
       loadReceiptIntoReview(detail);
     };
 
@@ -854,8 +1044,8 @@ function renderPersonTagsSelector(selectedTags = []) {
   const container = document.getElementById('person-tags-selector');
   container.innerHTML = '';
 
-  // Get all known tags from categories (e.g. fleisch, alkohol, milch, ei)
-  const knownTags = new Set(['fleisch', 'alkohol', 'milch', 'ei']);
+  // Get all known tags from categories (tierisch first for non-vegan share)
+  const knownTags = new Set(['tierisch', 'fleisch', 'alkohol', 'milch', 'ei']);
   state.categories.forEach((c) => {
     if (c.required_tag) knownTags.add(c.required_tag);
   });
@@ -940,8 +1130,12 @@ function setupEventListeners() {
 
   // Month selector change
   document.getElementById('month-selector').onchange = (e) => {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(e.target.value)) {
+      e.target.value = state.currentMonth;
+      return;
+    }
     state.currentMonth = e.target.value;
-    loadDashboard();
+    navigate(window.location.hash || '#dashboard');
   };
 
   // Refresh button
@@ -950,22 +1144,43 @@ function setupEventListeners() {
     loadDashboard();
   };
 
-  // Edit days modal
+  // Edit days modal (coupled Tage NA <-> Tage da like Excel)
   document.getElementById('btn-edit-days').onclick = async () => {
     const month = await api(`/api/months/${state.currentMonth}`);
+    const dim = month.days_in_month || 30;
+    document.getElementById('modal-days-title').textContent = `Anwesenheit ${state.currentMonth} (${dim} Tage im Monat)`;
     const body = document.getElementById('modal-days-body');
-    body.innerHTML = '';
+    body.innerHTML = `
+      <div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:12px;">
+        Trage entweder <strong>Tage NA</strong> (abwesend, wie in Excel) oder <strong>Tage da</strong> ein — beides aktualisiert sich gegenseitig.
+      </div>
+    `;
 
     month.persons.forEach((p) => {
-      body.innerHTML += `
-        <div class="form-group" style="display:flex; justify-content:space-between; align-items:center;">
-          <label class="form-label" style="margin:0; font-weight:700;">${p.name}</label>
-          <div style="display:flex; align-items:center; gap:6px;">
-            <input type="number" min="0" max="31" class="form-control day-input" data-person="${p.id}" value="${p.days}" style="width:80px; text-align:center;">
-            <span>Tage</span>
-          </div>
+      const na = Math.max(0, dim - p.days);
+      const row = document.createElement('div');
+      row.className = 'form-group';
+      row.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:8px;';
+      row.innerHTML = `
+        <label class="form-label" style="margin:0; font-weight:700; flex:1;">${escapeHtml(p.name)}</label>
+        <div style="display:flex; align-items:center; gap:6px;">
+          <span style="font-size:0.75rem; color:var(--text-muted);">NA</span>
+          <input type="number" min="0" max="${dim}" class="form-control na-input" data-person="${p.id}" value="${na}" style="width:68px; text-align:center;">
+          <span style="font-size:0.75rem; color:var(--text-muted);">Da</span>
+          <input type="number" min="0" max="${dim}" class="form-control day-input" data-person="${p.id}" value="${p.days}" style="width:68px; text-align:center; font-weight:700;">
         </div>
       `;
+      const naEl = row.querySelector('.na-input');
+      const daEl = row.querySelector('.day-input');
+      naEl.oninput = () => {
+        const v = Math.min(dim, Math.max(0, parseInt(naEl.value) || 0));
+        daEl.value = dim - v;
+      };
+      daEl.oninput = () => {
+        const v = Math.min(dim, Math.max(0, parseInt(daEl.value) || 0));
+        naEl.value = dim - v;
+      };
+      body.appendChild(row);
     });
     openModal('modal-days');
   };
@@ -1058,6 +1273,7 @@ function setupEventListeners() {
       <td><input type="text" class="form-control item-name" placeholder="Postenname" style="font-size:0.86rem; padding:4px 6px;"></td>
       <td><input type="number" step="0.01" class="form-control item-price" value="0.00" style="font-size:0.86rem; padding:4px 6px;"></td>
       <td><select class="form-control item-category" style="font-size:0.86rem; padding:4px 6px;">${catOptions}</select></td>
+      <td><select class="form-control item-split-mode" style="font-size:0.82rem; padding:4px 6px;"><option value="tmm" selected>In-Town (Tage)</option><option value="equal">Zeitlos (alle)</option></select></td>
       <td><button class="btn btn-secondary btn-sm btn-delete-item">🗑️</button></td>
     `;
     tbody.appendChild(tr);
@@ -1089,6 +1305,11 @@ function setupEventListeners() {
     });
     // 2. Confirm & Learn
     const res = await api(`/api/receipts/${state.currentReceipt.id}/confirm`, { method: 'POST' });
+    state.currentMonth = res.month_id;
+    await updateMonthSelector();
+    state.currentReceipt = null;
+    document.getElementById('review-container').style.display = 'none';
+    document.getElementById('capture-upload-box').style.display = 'block';
     toast(`Beleg bestätigt! ${res.learn_result ? res.learn_result.learned : 0} neue Regeln gelernt.`, 'success');
     window.location.hash = '#dashboard';
   };

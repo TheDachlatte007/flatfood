@@ -39,6 +39,7 @@ class ItemIn:
     buyer_id: int | None
     receipt_id: int = 0
     override_persons: tuple[int, ...] | None = None
+    split_mode: str = "tmm"  # tmm | equal
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,14 @@ class PersonResult:
     private: int = 0       # own private purchases (info only)
     paid: int = 0          # settlement payments sent
     received: int = 0      # settlement payments received
+    in_town_haben: int = 0
+    in_town_soll: int = 0
+    zeitlos_haben: int = 0
+    zeitlos_soll: int = 0
+    vegan_haben: int = 0
+    vegan_soll: int = 0
+    non_vegan_haben: int = 0
+    non_vegan_soll: int = 0
     by_category: dict[int, int] = field(default_factory=dict)
 
     @property
@@ -75,6 +84,10 @@ class PersonResult:
     @property
     def saldo(self) -> int:
         return self.haben - self.soll + self.paid - self.received
+
+    @property
+    def zeitlos_saldo(self) -> int:
+        return self.zeitlos_haben - self.zeitlos_soll
 
 
 @dataclass
@@ -87,19 +100,29 @@ class Transfer:
 @dataclass
 class MonthResult:
     persons: dict[int, PersonResult]
-    total_cents: int                 # shared kitty total
+    total_cents: int                 # shared kitty total (in-town + zeitlos)
     private_cents: int
     total_days: int
     category_totals: dict[int, int]
     category_tmm: dict[int, int]     # sum of participant days per category (default participants)
     transfers: list[Transfer]
     warnings: list[Warning_]
+    in_town_total_cents: int = 0
+    zeitlos_total_cents: int = 0
+    vegan_total_cents: int = 0       # in-town vegan/basis total
+    non_vegan_total_cents: int = 0   # in-town non-vegan/restricted total
 
     @property
     def cost_per_tmm(self) -> float | None:
         if self.total_days <= 0:
             return None
-        return self.total_cents / self.total_days
+        return self.in_town_total_cents / self.total_days
+
+    @property
+    def vegan_cost_per_tmm(self) -> float | None:
+        if self.total_days <= 0:
+            return None
+        return self.vegan_total_cents / self.total_days
 
 
 def _participants(item: ItemIn, cat: CategoryIn, persons: Sequence[PersonIn]) -> list[int]:
@@ -122,6 +145,10 @@ def compute_month(
     warnings: list[Warning_] = []
     cat_totals: dict[int, int] = {}
     total = 0
+    in_town_total = 0
+    zeitlos_total = 0
+    vegan_total = 0
+    non_vegan_total = 0
     private_total = 0
     present = {pid: r.days for pid, r in res.items() if r.days > 0}
 
@@ -141,24 +168,61 @@ def compute_month(
             continue
 
         cand = _participants(item, cat, persons)
-        weights = {pid: res[pid].days for pid in cand if res[pid].days > 0}
-        if not weights:
-            if item.override_persons and cand:
-                weights = {pid: 1 for pid in cand}
-                warnings.append(Warning_("override_no_days", "Ausgewählte Personen haben 0 Tage – gleichmäßig verteilt.", item.id, item.receipt_id))
-            elif present:
-                weights = dict(present)
-                warnings.append(Warning_("no_participant", "Kein anwesender Teilnehmer für diese Kategorie – auf alle Anwesenden verteilt.", item.id, item.receipt_id))
-            else:
-                weights = {item.buyer_id: 1}
-                warnings.append(Warning_("no_days", "Im Monat sind keine Anwesenheitstage eingetragen – Kosten bleiben beim Käufer.", item.id, item.receipt_id))
+        is_equal = (item.split_mode == "equal")
+        is_non_vegan = bool(cat.required_tag)
+
+        if is_equal:
+            weights = {pid: 1 for pid in cand}
+            if not weights:
+                if persons:
+                    weights = {p.id: 1 for p in persons}
+                    warnings.append(Warning_("no_participant", "Kein Teilnehmer für diese Kategorie – auf alle Personen verteilt.", item.id, item.receipt_id))
+                else:
+                    weights = {item.buyer_id: 1}
+        else:
+            weights = {pid: res[pid].days for pid in cand if res[pid].days > 0}
+            if not weights:
+                if item.override_persons and cand:
+                    weights = {pid: 1 for pid in cand}
+                    warnings.append(Warning_("override_no_days", "Ausgewählte Personen haben 0 Tage – gleichmäßig verteilt.", item.id, item.receipt_id))
+                elif present:
+                    weights = dict(present)
+                    warnings.append(Warning_("no_participant", "Kein anwesender Teilnehmer für diese Kategorie – auf alle Anwesenden verteilt.", item.id, item.receipt_id))
+                else:
+                    weights = {item.buyer_id: 1}
+                    warnings.append(Warning_("no_days", "Im Monat sind keine Anwesenheitstage eingetragen – Kosten bleiben beim Käufer.", item.id, item.receipt_id))
 
         shares = allocate(item.price_cents, weights)
         for pid, cents in shares.items():
             r = res[pid]
             r.soll += cents
+            if is_equal:
+                r.zeitlos_soll += cents
+            else:
+                r.in_town_soll += cents
+            if is_non_vegan:
+                r.non_vegan_soll += cents
+            else:
+                r.vegan_soll += cents
             r.by_category[item.category_id] = r.by_category.get(item.category_id, 0) + cents
-        res[item.buyer_id].haben += item.price_cents
+
+        buyer = res[item.buyer_id]
+        buyer.haben += item.price_cents
+        if is_equal:
+            buyer.zeitlos_haben += item.price_cents
+            zeitlos_total += item.price_cents
+        else:
+            buyer.in_town_haben += item.price_cents
+            in_town_total += item.price_cents
+            if is_non_vegan:
+                non_vegan_total += item.price_cents
+            else:
+                vegan_total += item.price_cents
+        if is_non_vegan:
+            buyer.non_vegan_haben += item.price_cents
+        else:
+            buyer.vegan_haben += item.price_cents
+
         cat_totals[item.category_id] = cat_totals.get(item.category_id, 0) + item.price_cents
         total += item.price_cents
 
@@ -184,6 +248,10 @@ def compute_month(
         category_tmm=cat_tmm,
         transfers=transfers,
         warnings=warnings,
+        in_town_total_cents=in_town_total,
+        zeitlos_total_cents=zeitlos_total,
+        vegan_total_cents=vegan_total,
+        non_vegan_total_cents=non_vegan_total,
     )
 
 

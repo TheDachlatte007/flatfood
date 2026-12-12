@@ -154,3 +154,160 @@ def test_backup_sqlite_download_and_restore(client):
     r_good = client.post("/api/backup/restore", files=files_good)
     assert r_good.status_code == 200
     assert r_good.json()["status"] == "ok"
+
+
+def test_quick_receipt_vegan_and_non_vegan(client):
+    p_daniel = client.post("/api/persons", json={"name": "Daniel", "tags": []}).json()
+    p_max = client.post("/api/persons", json={"name": "Max", "tags": ["tierisch"]}).json()
+    p_tim = client.post("/api/persons", json={"name": "Tim", "tags": ["tierisch"]}).json()
+
+    r = client.post("/api/receipts/quick", json={
+        "buyer_id": p_max["id"],
+        "month_id": "2026-12",
+        "store": "Edeka",
+        "split_mode": "tmm",
+        "vegan_cents": 7000,
+        "non_vegan_cents": 4500,
+        "confirm": True,
+    })
+    assert r.status_code == 200
+    rec = r.json()
+    assert rec["status"] == "confirmed"
+    assert rec["total_cents"] == 11500
+    assert len(rec["items"]) == 2
+
+    recs = client.get("/api/receipts?month=2026-12").json()
+    assert len(recs) == 1
+    assert recs[0]["vegan_cents"] == 7000
+    assert recs[0]["non_vegan_cents"] == 4500
+
+    m = client.post("/api/months/2026-12/presence", json={
+        "days": {p_daniel["id"]: 25, p_max["id"]: 25, p_tim["id"]: 20}
+    }).json()
+    assert m["days_in_month"] == 31
+    assert m["in_town_total_cents"] == 11500
+    by_id = {p["id"]: p for p in m["persons"]}
+    assert by_id[p_daniel["id"]]["days_na"] == 6
+    assert by_id[p_daniel["id"]]["soll"] == 2500
+    assert by_id[p_daniel["id"]]["non_vegan_soll"] == 0
+    assert by_id[p_max["id"]]["soll"] == 5000
+    assert by_id[p_tim["id"]]["soll"] == 4000
+    transfers = {(t["from_id"], t["to_id"]): t["cents"] for t in m["transfers"]}
+    assert transfers[(p_daniel["id"], p_max["id"])] == 2500
+    assert transfers[(p_tim["id"], p_max["id"])] == 4000
+
+
+def test_quick_receipt_zeitlos(client):
+    p1 = client.post("/api/persons", json={"name": "Daniel", "tags": []}).json()
+    p2 = client.post("/api/persons", json={"name": "Max", "tags": ["tierisch"]}).json()
+    p3 = client.post("/api/persons", json={"name": "Tim", "tags": ["tierisch"]}).json()
+
+    r = client.post("/api/receipts/quick", json={
+        "buyer_id": p2["id"],
+        "month_id": "2026-11",
+        "store": "Küche",
+        "split_mode": "equal",
+        "vegan_cents": 3000,
+        "non_vegan_cents": 0,
+        "confirm": True,
+    })
+    assert r.status_code == 200
+
+    # Even with Tim having 0 days, zeitlos splits equally across all 3 active persons (10.00 € each)
+    m = client.post("/api/months/2026-11/presence", json={
+        "days": {p1["id"]: 20, p2["id"]: 20, p3["id"]: 0}
+    }).json()
+    assert m["zeitlos_total_cents"] == 3000
+    assert m["in_town_total_cents"] == 0
+    by_id = {p["id"]: p for p in m["persons"]}
+    assert by_id[p1["id"]]["zeitlos_soll"] == 1000
+    assert by_id[p3["id"]]["zeitlos_soll"] == 1000
+    assert by_id[p2["id"]]["zeitlos_saldo"] == 2000
+
+
+def test_migration_tierisch_from_legacy_db(tmp_path):
+    legacy_db = tmp_path / "legacy.db"
+    conn = connect(legacy_db)
+    # Minimal legacy schema without item.split_mode and without 'tierisch' category
+    conn.executescript("""
+        CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL DEFAULT '#3b82f6', active INTEGER NOT NULL DEFAULT 1, tags TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE category (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', required_tag TEXT, mode TEXT NOT NULL DEFAULT 'shared', color TEXT NOT NULL DEFAULT '#64748b', sort INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE month (id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'open', closed_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE presence (month_id TEXT NOT NULL, person_id INTEGER NOT NULL, days INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (month_id, person_id));
+        CREATE TABLE receipt (id INTEGER PRIMARY KEY, month_id TEXT NOT NULL, store TEXT, date TEXT, total_cents INTEGER, buyer_id INTEGER, image_path TEXT, image_sha256 TEXT, parser TEXT, parse_error TEXT, raw_json TEXT, note TEXT, status TEXT NOT NULL DEFAULT 'draft', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, confirmed_at TEXT);
+        CREATE TABLE product (id INTEGER PRIMARY KEY, pattern TEXT NOT NULL, norm_pattern TEXT NOT NULL, store TEXT, category_id INTEGER NOT NULL, source TEXT NOT NULL DEFAULT 'manual', status TEXT NOT NULL DEFAULT 'confirmed', flag TEXT NOT NULL DEFAULT 'sure', conflict INTEGER NOT NULL DEFAULT 0, hits INTEGER NOT NULL DEFAULT 0, last_seen TEXT, note TEXT, seed_category_key TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE item (id INTEGER PRIMARY KEY, receipt_id INTEGER NOT NULL, pos INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, norm_name TEXT NOT NULL DEFAULT '', qty REAL NOT NULL DEFAULT 1, price_cents INTEGER NOT NULL, category_id INTEGER NOT NULL, suggested_category_id INTEGER, override_persons TEXT, source TEXT NOT NULL DEFAULT 'none', match_kind TEXT, review INTEGER NOT NULL DEFAULT 0, product_id INTEGER);
+        CREATE TABLE payment (id INTEGER PRIMARY KEY, month_id TEXT NOT NULL, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, cents INTEGER NOT NULL, date TEXT, note TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        INSERT INTO category(key, name, required_tag, mode) VALUES ('basis', 'Basis / Vegan', NULL, 'shared');
+        INSERT INTO category(key, name, required_tag, mode) VALUES ('fleisch', 'Fleisch', 'fleisch', 'shared');
+        INSERT INTO person(id, name, tags) VALUES (1, 'Daniel', '[]');
+        INSERT INTO person(id, name, tags) VALUES (2, 'Tim', '["fleisch","alkohol","milch","ei"]');
+    """)
+    conn.commit()
+    conn.close()
+
+    init_db(legacy_db, None)
+
+    conn2 = connect(legacy_db)
+    cols = {r[1] for r in conn2.execute("PRAGMA table_info(item)").fetchall()}
+    assert "split_mode" in cols
+    assert conn2.execute("SELECT 1 FROM category WHERE key='tierisch'").fetchone() is not None
+    tags_daniel = conn2.execute("SELECT tags FROM person WHERE id=1").fetchone()[0]
+    tags_tim = conn2.execute("SELECT tags FROM person WHERE id=2").fetchone()[0]
+    conn2.close()
+    assert "tierisch" not in tags_daniel
+    assert "tierisch" in tags_tim
+
+
+def test_full_month_settlement_lifecycle(client):
+    p_d = client.post("/api/persons", json={"name": "Daniel", "tags": []}).json()
+    p_m = client.post("/api/persons", json={"name": "Max", "tags": ["tierisch"]}).json()
+    p_t = client.post("/api/persons", json={"name": "Tim", "tags": ["tierisch"]}).json()
+
+    # Add two receipts (In-Town + Zeitlos)
+    r1 = client.post("/api/receipts/quick", json={
+        "buyer_id": p_m["id"], "month_id": "2026-12", "store": "Edeka",
+        "split_mode": "tmm", "vegan_cents": 6000, "non_vegan_cents": 4000, "confirm": True
+    })
+    assert r1.status_code == 200
+    r2 = client.post("/api/receipts/quick", json={
+        "buyer_id": p_d["id"], "month_id": "2026-12", "store": "Küche",
+        "split_mode": "equal", "vegan_cents": 3000, "non_vegan_cents": 0, "confirm": True
+    })
+    assert r2.status_code == 200
+
+    # Set presence (20 / 20 / 20 -> equal TmM)
+    m1 = client.post("/api/months/2026-12/presence", json={
+        "days": {p_d["id"]: 20, p_m["id"]: 20, p_t["id"]: 20}
+    }).json()
+    assert len(m1["transfers"]) > 0
+
+    # Record all suggested payments
+    for tr in m1["transfers"]:
+        rp = client.post("/api/payments", json={
+            "month_id": "2026-12", "from_id": tr["from_id"], "to_id": tr["to_id"], "cents": tr["cents"]
+        })
+        assert rp.status_code == 200
+
+    m2 = client.get("/api/months/2026-12").json()
+    assert m2["transfers"] == []
+    assert all(p["saldo"] == 0 for p in m2["persons"])
+
+    # Close month -> blocks further edits
+    rc = client.post("/api/months/2026-12/close")
+    assert rc.status_code == 200
+    assert rc.json()["status"] == "closed"
+
+    r_blocked = client.post("/api/receipts/quick", json={
+        "buyer_id": p_d["id"], "month_id": "2026-12", "vegan_cents": 500, "non_vegan_cents": 0
+    })
+    assert r_blocked.status_code == 409
+
+    # Reopen month -> delete one payment works again
+    ro = client.post("/api/months/2026-12/reopen")
+    assert ro.status_code == 200
+    assert ro.json()["status"] == "open"
+    pay_id = m2["payments"][0]["id"]
+    rd = client.delete(f"/api/payments/{pay_id}")
+    assert rd.status_code == 200

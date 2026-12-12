@@ -18,22 +18,23 @@
 
 ## 🚀 Schnellstart (Lokal)
 
-```bash
-# 1. Repository klonen & Verzeichnis betreten
-cd C:\Users\scheb\dev\flatfood
+Auf Daniels Windows-PC genügt ein Doppelklick auf **Start-Flatfood.cmd**. Öffne [Flatfood lokal](http://127.0.0.1:8080) und lass das Serverfenster während der Nutzung offen. Die Daten bleiben im Ordner `data/`.
 
-# 2. Virtual Environment aktivieren (wurde bereits vorbereitet)
-.\.venv\Scripts\activate
+Auf einem frischen Checkout zuerst in PowerShell im Projektordner ausführen:
 
-# 3. .env anlegen und Gemini API Key eintragen
-cp .env.example .env
-# Trage deinen GEMINI_API_KEY in .env ein
-
-# 4. Server starten
-uvicorn app.main:app --reload --port 8080
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt
+.\Start-Flatfood.cmd
 ```
 
-Öffne anschließend [http://localhost:8080](http://localhost:8080) im Browser.
+### Erste WG-Abrechnung
+
+1. Unter **Setup** die Mitbewohner und ihre Ernährungs-Tags anlegen.
+2. Oben den Abrechnungsmonat wählen. Im Dashboard die Tage mit Mahlzeit pro Person eintragen.
+3. Den Beleg mit **Manuell ohne Foto** eingeben. Dafür brauchst du keinen API-Key. Käufer, Bonsumme und einzelne Posten mit Kategorie prüfen und den Beleg bestätigen. Den Vorgang für weitere Belege wiederholen.
+4. Im Dashboard Kostenpool und Ausgleichsvorschläge kontrollieren. **Zahlung erfassen** erst verwenden, wenn das Geld tatsächlich geflossen ist.
+5. Über die Monatsaktionen die Abrechnung drucken oder als PDF speichern und den Monat abschließen. Unter **Setup** kannst du eine SQLite-Sicherung herunterladen. Belegfotos liegen separat in `data/receipts/`.
 
 ---
 

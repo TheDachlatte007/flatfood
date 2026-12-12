@@ -26,7 +26,7 @@
           <span>Monat</span>
         </a>
         <a href="#capture" class="nav-link" data-view="capture">
-          <span class="nav-icon">📸</span>
+          <span class="nav-icon">➕</span>
           <span>Erfassen</span>
         </a>
         <a href="#receipts" class="nav-link" data-view="receipts">
@@ -49,7 +49,8 @@
     </div>
 
     <div class="header-controls">
-      <select id="month-selector" class="month-select" title="Abrechnungsmonat auswählen"></select>
+      <input type="month" id="month-selector" class="month-select" list="known-months" aria-label="Abrechnungsmonat" title="Abrechnungsmonat auswählen">
+      <datalist id="known-months"></datalist>
       <button id="btn-refresh" class="btn-icon" title="Aktualisieren">🔄</button>
     </div>
   </header>
@@ -106,7 +107,7 @@
         <div class="kpi-card">
           <span class="kpi-label">Tage Gesamt</span>
           <span id="kpi-days" class="kpi-val">0</span>
-          <span class="kpi-sub">Anwesenheit</span>
+          <span id="kpi-days-sub" class="kpi-sub">Anwesenheit</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Status</span>
@@ -133,6 +134,7 @@
         <div id="transfer-list" class="transfer-list">
           <div style="color:var(--text-muted); font-size:0.9rem; padding:8px;">Alles ausgeglichen oder noch keine Belege.</div>
         </div>
+        <div id="payments-list" style="margin-top:10px; display:none;"></div>
       </div>
 
       <!-- Persons Cards -->
@@ -147,6 +149,31 @@
         <div id="person-cards" class="person-cards"></div>
       </div>
 
+      <!-- Excel-Schema Summary Table -->
+      <div class="card">
+        <div class="card-title">
+          <span>📊 Abrechnungstabelle (Excel-Schema)</span>
+          <span id="excel-table-meta" style="font-size:0.78rem; color:var(--text-muted); font-weight:500;"></span>
+        </div>
+        <div style="overflow-x:auto;">
+          <table class="items-table" style="min-width:640px; margin-bottom:0;">
+            <thead>
+              <tr>
+                <th>Person</th>
+                <th style="text-align:right;">Tage NA</th>
+                <th style="text-align:right;">Tage da</th>
+                <th style="text-align:right;">Ausgelegt (Vegan / Tierisch)</th>
+                <th style="text-align:right;">Anteil In-Town</th>
+                <th style="text-align:right;">Zeitlos (+/-)</th>
+                <th style="text-align:right;">Zu Zahlen / Saldo</th>
+              </tr>
+            </thead>
+            <tbody id="excel-summary-body"></tbody>
+            <tfoot id="excel-summary-foot"></tfoot>
+          </table>
+        </div>
+      </div>
+
       <!-- Category Totals -->
       <div class="card">
         <div class="card-title">Kosten nach Kategorien</div>
@@ -156,23 +183,68 @@
 
     <!-- 2. CAPTURE / REVIEW VIEW -->
     <section id="view-capture" class="view-panel">
-      <!-- Upload Box -->
+      <!-- Quick Capture Box (Vegangeld + Nicht-Vegangeld, no scan) -->
       <div id="capture-upload-box" class="card">
-        <div class="card-title">Beleg fotografieren oder hochladen</div>
-        <div id="dropzone" class="dropzone">
-          <div class="dropzone-icon">📷</div>
-          <div style="font-weight:600; font-size:1.05rem;">Foto aufnehmen oder hierher ziehen</div>
-          <div style="font-size:0.8rem; color:var(--text-muted);">Unterstützt Kamera-Direktaufnahme, JPEG, PNG, WebP</div>
-          <input type="file" id="file-input" accept="image/*" capture="environment" style="display:none;">
-          <div style="display:flex; gap:10px; margin-top:8px;">
-            <button id="btn-camera" class="btn btn-primary">📸 Foto / Datei</button>
-            <button id="btn-manual-receipt" class="btn btn-secondary">✏️ Manuell ohne Foto</button>
+        <div class="card-title">
+          <span>🧾 Beleg erfassen (Vegangeld / Nicht-Vegangeld)</span>
+          <span id="quick-month-badge" class="tag-badge"></span>
+        </div>
+        <div style="font-size:0.84rem; color:var(--text-muted); margin-bottom:14px;">
+          Trage einfach <strong>Vegangeld</strong> (für alle Anwesenden inkl. Daniel) und <strong>Nicht-Vegangeld</strong> (tierische Produkte, nur Nicht-Veganer) ein. Der Gesamtbetrag und die Aufteilung nach Anwesenheitstagen werden automatisch berechnet.
+        </div>
+
+        <div class="review-header">
+          <div class="form-group">
+            <label class="form-label">Käufer / Bezahlt von *</label>
+            <select id="quick-buyer" class="form-control"></select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Aufteilung</label>
+            <select id="quick-split-mode" class="form-control">
+              <option value="tmm">In-Town (nach Anwesenheitstagen)</option>
+              <option value="equal">Zeitlos (gleichmäßig durch alle)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Laden / Beleg-Name (optional)</label>
+            <input type="text" id="quick-store" class="form-control" placeholder="z. B. Edeka, Rewe, Zettel #1">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Kaufdatum (optional)</label>
+            <input type="date" id="quick-date" class="form-control">
           </div>
         </div>
-        <div id="upload-spinner" style="display:none; text-align:center; padding:20px;">
-          <div style="font-size:1.5rem;">⏳</div>
-          <div style="font-weight:600; margin-top:6px;">Lese Kassenzettel per KI / Regel-Engine...</div>
-          <div style="font-size:0.8rem; color:var(--text-muted);">Positionen werden extrahiert und gelernt</div>
+
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px; margin-bottom:12px;">
+          <div class="form-group" style="margin-bottom:0; background:var(--surface-2); padding:12px; border-radius:var(--radius-sm); border-left:4px solid #16a34a;">
+            <label class="form-label" style="color:#4ade80;">🌱 Vegangeld (€)</label>
+            <input type="number" id="quick-vegan" class="form-control" step="0.01" min="0" placeholder="0.00" style="font-size:1.1rem; font-weight:700;">
+            <div style="font-size:0.74rem; color:var(--text-muted); margin-top:4px;">Teilen sich alle (inkl. Daniel)</div>
+          </div>
+          <div class="form-group" style="margin-bottom:0; background:var(--surface-2); padding:12px; border-radius:var(--radius-sm); border-left:4px solid #dc2626;">
+            <label class="form-label" style="color:#fca5a5;">🥩 Nicht-Vegangeld / Tierisch (€)</label>
+            <input type="number" id="quick-non-vegan" class="form-control" step="0.01" min="0" placeholder="0.00" style="font-size:1.1rem; font-weight:700;">
+            <div style="font-size:0.74rem; color:var(--text-muted); margin-top:4px;">Zahlen nur Nicht-Veganer (Tag: tierisch)</div>
+          </div>
+          <div style="background:var(--surface-2); padding:12px; border-radius:var(--radius-sm); border-left:4px solid var(--accent); display:flex; flex-direction:column; justify-content:center;">
+            <span style="font-size:0.78rem; color:var(--text-muted); text-transform:uppercase; font-weight:600;">Gesamtbetrag Beleg</span>
+            <span id="quick-total-display" style="font-size:1.5rem; font-weight:800; color:var(--text); margin-top:2px;">0,00 €</span>
+            <span style="font-size:0.74rem; color:var(--text-muted); margin-top:2px;">Vegangeld + Nicht-Vegangeld</span>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Notiz / Ordner-Hinweis (optional)</label>
+          <input type="text" id="quick-note" class="form-control" placeholder="z. B. Ordner Nov / Beleg 3">
+        </div>
+
+        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:14px;">
+          <button id="btn-quick-submit" class="btn btn-primary" style="flex:1; min-width:220px;">
+            ✅ Beleg speichern & verbuchen
+          </button>
+          <button id="btn-manual-receipt" class="btn btn-secondary">
+            📝 Einzelposten bearbeiten
+          </button>
         </div>
       </div>
 
@@ -181,7 +253,10 @@
         <div class="card">
           <div class="card-title">
             <span id="review-title">Beleg prüfen & bearbeiten</span>
-            <span id="review-status-badge" class="tag-badge">Entwurf</span>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <button id="btn-back-to-quick" class="btn btn-secondary btn-sm">← Schnellerfassung</button>
+              <span id="review-status-badge" class="tag-badge">Entwurf</span>
+            </div>
           </div>
 
           <!-- Alert area for duplicates or sum mismatch -->
@@ -212,10 +287,11 @@
             <table class="items-table">
               <thead>
                 <tr>
-                  <th style="width:40%;">Posten</th>
+                  <th style="width:32%;">Posten</th>
                   <th style="width:12%;">Preis (€)</th>
-                  <th style="width:30%;">Kategorie</th>
-                  <th style="width:18%;">Aktionen</th>
+                  <th style="width:26%;">Kategorie</th>
+                  <th style="width:18%;">Aufteilung</th>
+                  <th style="width:12%;">Aktionen</th>
                 </tr>
               </thead>
               <tbody id="review-items-body"></tbody>
@@ -443,7 +519,7 @@
         <div class="form-group">
           <label class="form-label">Ernährungs- & Profil-Tags</label>
           <div style="font-size:0.78rem; color:var(--text-muted); margin-bottom:8px;">
-            Wähle aus, für welche speziellen Kategorien diese Person mitzahlt. Für allgemeine Posten (Basis/Vegan, Drogerie/Haushalt) zahlen alle automatisch mit. (Tipp: Daniel = alle abgewählt lassen).
+            Wähle aus, für welche speziellen Kategorien diese Person mitzahlt. Für Vegangeld (Basis / Haushalt) zahlen alle automatisch mit. (Tipp: Für Veganer alles abgewählt lassen; für Nicht-Veganer mindestens <code>tierisch</code> aktivieren).
           </div>
           <!-- Clickable Tag Pills -->
           <div id="person-tags-selector" style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;"></div>
