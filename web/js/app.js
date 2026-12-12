@@ -4,6 +4,7 @@
 
 const state = {
   currentMonth: '',
+  currentMonthSummary: null,
   meta: null,
   persons: [],
   categories: [],
@@ -47,6 +48,71 @@ function setCurrentMonth(monthId) {
   if (quickMonth && quickMonth.value !== monthId) quickMonth.value = monthId;
   const badge = document.getElementById('quick-month-badge');
   if (badge) badge.textContent = `Monat: ${fmtMonthShort(monthId)}`;
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (e) {}
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '-9999px';
+  ta.style.left = '-9999px';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, text.length);
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch (e) {
+    ok = false;
+  }
+  ta.remove();
+  return ok;
+}
+
+function formatWgChatSummary(month) {
+  if (!month) return '';
+  const lines = [`🍽️ *WG-Abrechnung ${fmtMonthShort(month.id)}*`];
+  const poolParts = [`Pool: ${fmtEur(month.total_cents)}`];
+  if (month.zeitlos_total_cents > 0) {
+    poolParts.push(`In-Town ${fmtEur(month.in_town_total_cents)} · Zeitlos ${fmtEur(month.zeitlos_total_cents)}`);
+  }
+  lines.push(poolParts.join(' · '));
+
+  if (month.total_days > 0 && month.cost_per_tmm !== null && month.cost_per_tmm !== undefined) {
+    const rateParts = [`Tage: ${month.total_days} TmM · ${fmtEur(Math.round(month.cost_per_tmm))}/Tag`];
+    if (month.vegan_cost_per_tmm !== null && month.vegan_cost_per_tmm !== undefined) {
+      rateParts.push(`Vegan: ${fmtEur(Math.round(month.vegan_cost_per_tmm))}/Tag`);
+    }
+    lines.push(rateParts.join(' · '));
+  }
+
+  lines.push('');
+  if (month.transfers && month.transfers.length > 0) {
+    lines.push('*Überweisungen:*');
+    month.transfers.forEach((t) => {
+      lines.push(`• ${t.from_name} → ${t.to_name}: ${fmtEur(t.cents)}`);
+    });
+  } else {
+    lines.push('✅ Alles ausgeglichen!');
+  }
+
+  if (month.persons && month.persons.length > 0) {
+    lines.push('');
+    lines.push('*Übersicht:*');
+    month.persons.forEach((p) => {
+      const sign = p.saldo > 0 ? '+' : '';
+      lines.push(`• ${p.name} (${p.days}d): ausgelegt ${fmtEur(p.haben)} | Anteil ${fmtEur(p.soll)} | Saldo ${sign}${fmtEur(p.saldo)}`);
+    });
+  }
+  return lines.join('\n');
 }
 
 function toast(message, type = 'info') {
@@ -221,6 +287,7 @@ async function loadDashboard() {
   if (!state.currentMonth) return;
   try {
     const month = await api(`/api/months/${state.currentMonth}`);
+    state.currentMonthSummary = month;
     renderDashboardKPIs(month);
     renderDashboardWarnings(month);
     renderTransfers(month);
@@ -521,8 +588,10 @@ function showQuickCapture() {
   state.currentReceipt = null;
   const review = document.getElementById('review-container');
   const box = document.getElementById('capture-upload-box');
+  const recent = document.getElementById('quick-recent-card');
   if (review) review.style.display = 'none';
   if (box) box.style.display = 'block';
+  if (recent) recent.style.display = 'block';
 }
 
 function renderQuickBuyerPills() {
@@ -548,6 +617,59 @@ function renderQuickBuyerPills() {
   });
 }
 
+async function loadQuickRecentReceipts() {
+  const list = document.getElementById('quick-recent-list');
+  const monthLabel = document.getElementById('quick-recent-month');
+  if (!list || !state.currentMonth) return;
+  if (monthLabel) monthLabel.textContent = fmtMonthShort(state.currentMonth);
+  try {
+    const receipts = await api(`/api/receipts?month=${state.currentMonth}&limit=5`);
+    list.innerHTML = '';
+    if (!receipts || receipts.length === 0) {
+      list.innerHTML = `<div style="color:var(--text-muted); font-size:0.86rem;">Noch keine Belege für ${fmtMonthShort(state.currentMonth)} erfasst.</div>`;
+      return;
+    }
+    receipts.forEach((r) => {
+      const row = document.createElement('div');
+      row.className = 'transfer-item';
+      row.style.padding = '10px 12px';
+      const veganPart = r.vegan_cents ? `<span style="color:#4ade80;">🌱 ${fmtEur(r.vegan_cents)}</span>` : '';
+      const nonVeganPart = r.non_vegan_cents ? `<span style="color:#fca5a5;">🥩 ${fmtEur(r.non_vegan_cents)}</span>` : '';
+      const zeitlosBadge = r.zeitlos_cents > 0 ? '<span class="tag-badge" style="background:#0284c7; color:#fff;">Zeitlos</span>' : '';
+      row.innerHTML = `
+        <div>
+          <div style="font-weight:700; font-size:0.9rem; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            ${escapeHtml(r.store || r.note || 'WG-Beleg')}
+            ${zeitlosBadge}
+          </div>
+          <div style="font-size:0.78rem; color:var(--text-muted); display:flex; gap:8px; flex-wrap:wrap; margin-top:2px;">
+            <span>👤 ${escapeHtml(r.buyer_name || 'Kein Käufer')}</span>
+            ${veganPart}
+            ${nonVeganPart}
+          </div>
+        </div>
+        <div class="transfer-action">
+          <span style="font-weight:800; font-size:0.96rem;">${fmtEur(r.items_sum_cents || r.total_cents)}</span>
+          <button type="button" class="btn btn-secondary btn-sm btn-recent-edit" title="Bearbeiten">✏️</button>
+          <button type="button" class="btn btn-secondary btn-sm btn-recent-del" title="Löschen">🗑️</button>
+        </div>
+      `;
+      row.querySelector('.btn-recent-edit').onclick = async () => {
+        const detail = await api(`/api/receipts/${r.id}`);
+        loadReceiptIntoReview(detail);
+      };
+      row.querySelector('.btn-recent-del').onclick = async () => {
+        if (confirm(`Beleg "${r.store || r.note || 'WG-Beleg'}" wirklich löschen?`)) {
+          await api(`/api/receipts/${r.id}`, { method: 'DELETE' });
+          toast('Beleg gelöscht.', 'info');
+          loadQuickRecentReceipts();
+        }
+      };
+      list.appendChild(row);
+    });
+  } catch (e) {}
+}
+
 async function refreshQuickCaptureForm() {
   const badge = document.getElementById('quick-month-badge');
   if (badge) {
@@ -565,6 +687,7 @@ async function refreshQuickCaptureForm() {
   }
   renderQuickBuyerPills();
   updateQuickTotalDisplay();
+  loadQuickRecentReceipts();
 }
 
 function updateQuickTotalDisplay() {
@@ -592,6 +715,7 @@ function setupCaptureHandlers() {
         return;
       }
       setCurrentMonth(e.target.value);
+      loadQuickRecentReceipts();
     };
   }
   if (veganInput) veganInput.oninput = updateQuickTotalDisplay;
@@ -642,6 +766,7 @@ function setupCaptureHandlers() {
       document.getElementById('quick-store').value = '';
       document.getElementById('quick-note').value = '';
       updateQuickTotalDisplay();
+      loadQuickRecentReceipts();
       toast(`Beleg über ${fmtEur(rec.total_cents)} (${fmtMonthShort(rec.month_id)}) gespeichert & verbucht!`, 'success');
     };
   }
@@ -669,6 +794,8 @@ function setupCaptureHandlers() {
 function loadReceiptIntoReview(receipt) {
   state.currentReceipt = receipt;
   document.getElementById('capture-upload-box').style.display = 'none';
+  const recent = document.getElementById('quick-recent-card');
+  if (recent) recent.style.display = 'none';
   const container = document.getElementById('review-container');
   container.style.display = 'block';
 
@@ -1254,6 +1381,21 @@ function setupEventListeners() {
     toast('Aktualisiere...', 'info');
     loadDashboard();
   };
+
+  // Copy WG-Chat summary
+  const btnCopySummary = document.getElementById('btn-copy-summary');
+  if (btnCopySummary) {
+    btnCopySummary.onclick = async () => {
+      const month = state.currentMonthSummary || await api(`/api/months/${state.currentMonth}`);
+      const text = formatWgChatSummary(month);
+      const ok = await copyTextToClipboard(text);
+      if (ok) {
+        toast('Abrechnung für WG-Chat kopiert!', 'success');
+      } else {
+        window.prompt('Text für WG-Chat kopieren:', text);
+      }
+    };
+  }
 
   // Edit days modal (coupled Tage NA <-> Tage da like Excel)
   document.getElementById('btn-edit-days').onclick = async () => {

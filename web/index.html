@@ -7,7 +7,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#16a34a">
-  <link rel="stylesheet" href="/static/css/style.css?v=6">
+  <link rel="stylesheet" href="/static/css/style.css?v=7">
   <script src="/static/vendor/chart.umd.min.js"></script>
 </head>
 <body>
@@ -32,10 +32,6 @@
         <a href="#receipts" class="nav-link" data-view="receipts">
           <span class="nav-icon">🧾</span>
           <span>Belege</span>
-        </a>
-        <a href="#products" class="nav-link" data-view="products">
-          <span class="nav-icon">🥦</span>
-          <span>Produkte</span>
         </a>
         <a href="#stats" class="nav-link" data-view="stats">
           <span class="nav-icon">📈</span>
@@ -62,16 +58,12 @@
       <span>Monat</span>
     </a>
     <a href="#capture" class="nav-link" data-view="capture">
-      <span class="nav-icon">📸</span>
+      <span class="nav-icon">➕</span>
       <span>Erfassen</span>
     </a>
     <a href="#receipts" class="nav-link" data-view="receipts">
       <span class="nav-icon">🧾</span>
       <span>Belege</span>
-    </a>
-    <a href="#products" class="nav-link" data-view="products">
-      <span class="nav-icon">🥦</span>
-      <span>Produkte</span>
     </a>
     <a href="#stats" class="nav-link" data-view="stats">
       <span class="nav-icon">📈</span>
@@ -121,8 +113,10 @@
       <div class="card">
         <div class="card-title" style="overflow:visible;">
           <span>🤝 Wer zahlt wem?</span>
-          <div style="position:relative;">
-            <button id="btn-month-actions" class="btn btn-secondary btn-sm">Monat-Aktionen ▾</button>
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <button id="btn-copy-summary" class="btn btn-secondary btn-sm" title="Abrechnung für WhatsApp/Signal kopieren">📋 WG-Chat</button>
+            <div style="position:relative;">
+              <button id="btn-month-actions" class="btn btn-secondary btn-sm">Monat-Aktionen ▾</button>
             <div id="month-actions-menu" class="dropdown-menu" style="display:none;">
               <button class="dropdown-item" id="action-toggle-close">🔒 Monat abschließen</button>
               <button class="dropdown-item" id="action-open-days">📅 Tage anpassen</button>
@@ -130,6 +124,7 @@
               <button class="dropdown-item" id="action-new-payment">💶 Zahlung erfassen</button>
               <a href="/api/backup/excel" class="dropdown-item" style="text-decoration:none;">📊 Excel-Backup (.xlsx)</a>
               <button class="dropdown-item" id="action-print">🖨️ Druckansicht / Export</button>
+            </div>
             </div>
           </div>
         </div>
@@ -224,12 +219,12 @@
         <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px; margin-bottom:12px;">
           <div class="form-group" style="margin-bottom:0; background:var(--surface-2); padding:12px; border-radius:var(--radius-sm); border-left:4px solid #16a34a;">
             <label class="form-label" style="color:#4ade80;">🌱 Vegangeld (€)</label>
-            <input type="number" id="quick-vegan" class="form-control" step="0.01" min="0" placeholder="0.00" style="font-size:1.1rem; font-weight:700;">
+            <input type="number" id="quick-vegan" class="form-control" step="0.01" min="0" inputmode="decimal" placeholder="0.00" style="font-size:1.1rem; font-weight:700;">
             <div style="font-size:0.74rem; color:var(--text-muted); margin-top:4px;">Teilen sich alle (inkl. Daniel)</div>
           </div>
           <div class="form-group" style="margin-bottom:0; background:var(--surface-2); padding:12px; border-radius:var(--radius-sm); border-left:4px solid #dc2626;">
             <label class="form-label" style="color:#fca5a5;">🥩 Nicht-Vegangeld / Tierisch (€)</label>
-            <input type="number" id="quick-non-vegan" class="form-control" step="0.01" min="0" placeholder="0.00" style="font-size:1.1rem; font-weight:700;">
+            <input type="number" id="quick-non-vegan" class="form-control" step="0.01" min="0" inputmode="decimal" placeholder="0.00" style="font-size:1.1rem; font-weight:700;">
             <div style="font-size:0.74rem; color:var(--text-muted); margin-top:4px;">Zahlen nur Nicht-Veganer (Tag: tierisch)</div>
           </div>
           <div style="background:var(--surface-2); padding:12px; border-radius:var(--radius-sm); border-left:4px solid var(--accent); display:flex; flex-direction:column; justify-content:center;">
@@ -252,6 +247,15 @@
             📝 Einzelposten bearbeiten
           </button>
         </div>
+      </div>
+
+      <!-- Recently Captured Receipts (for fast batch checking) -->
+      <div id="quick-recent-card" class="card">
+        <div class="card-title">
+          <span>🕒 Zuletzt erfasst (<span id="quick-recent-month"></span>)</span>
+          <a href="#receipts" class="btn btn-secondary btn-sm nav-link" data-view="receipts" style="flex-direction:row; padding:4px 10px; font-size:0.78rem; min-width:auto;">Alle Belege</a>
+        </div>
+        <div id="quick-recent-list" style="display:flex; flex-direction:column; gap:8px;"></div>
       </div>
 
       <!-- Review Editor (hidden until receipt is loaded) -->
@@ -597,6 +601,6 @@
   <!-- Toast Container -->
   <div id="toast-container"></div>
 
-  <script src="/static/js/app.js?v=6"></script>
+  <script src="/static/js/app.js?v=7"></script>
 </body>
 </html>

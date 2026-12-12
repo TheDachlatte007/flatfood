@@ -392,6 +392,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
 }
 
 .transfer-flow {
@@ -411,6 +412,7 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin-left: auto;
 }
 
 /* Buttons */
@@ -710,5 +712,30 @@ select.form-control option {
   }
   .main-container {
     padding: 24px;
+  }
+}
+
+@media (max-width: 768px) {
+  .form-control {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 480px) {
+  .app-header {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .brand {
+    font-size: 1rem;
+  }
+  .month-select {
+    max-width: 142px;
+    padding: 6px 8px;
+    font-size: 0.82rem;
+  }
+  .card-title {
+    flex-wrap: wrap;
+    gap: 8px;
   }
 }
