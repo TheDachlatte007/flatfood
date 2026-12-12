@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #0f172a;
   --surface: #1e293b;
   --surface-2: #334155;
@@ -482,6 +483,17 @@ body {
 .form-control:focus {
   outline: none;
   border-color: var(--primary);
+}
+
+select.form-control {
+  cursor: pointer;
+  background-color: var(--surface-2);
+  color: var(--text);
+}
+
+select.form-control option {
+  background-color: var(--surface);
+  color: var(--text);
 }
 
 /* Capture / Dropzone */

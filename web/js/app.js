@@ -143,6 +143,7 @@ async function reloadPersonsAndCategories() {
       if (String(p.id) === String(prev)) opt.selected = true;
       quickBuyer.appendChild(opt);
     });
+    renderQuickBuyerPills();
   }
 
   const filterBuyer = document.getElementById('filter-receipt-buyer');
@@ -497,11 +498,41 @@ function showQuickCapture() {
   if (box) box.style.display = 'block';
 }
 
-function refreshQuickCaptureForm() {
+function renderQuickBuyerPills() {
+  const container = document.getElementById('quick-buyer-pills');
+  const quickBuyer = document.getElementById('quick-buyer');
+  if (!container || !quickBuyer) return;
+  const selectedId = String(quickBuyer.value || '');
+  container.innerHTML = '';
+
+  state.persons.filter((p) => p.active).forEach((p) => {
+    const isSelected = String(p.id) === selectedId;
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = `tag-pill ${isSelected ? 'active' : ''}`;
+    pill.style.padding = '5px 11px';
+    pill.style.fontSize = '0.82rem';
+    pill.innerHTML = `<span style="width:8px; height:8px; border-radius:50%; background:${p.color}; display:inline-block;"></span><span>${escapeHtml(p.name)}</span>`;
+    pill.onclick = () => {
+      quickBuyer.value = String(p.id);
+      renderQuickBuyerPills();
+    };
+    container.appendChild(pill);
+  });
+}
+
+async function refreshQuickCaptureForm() {
   const badge = document.getElementById('quick-month-badge');
   if (badge) {
     badge.textContent = `Monat: ${state.currentMonth}`;
   }
+  const quickBuyer = document.getElementById('quick-buyer');
+  if (state.persons.length === 0 || (quickBuyer && quickBuyer.options.length <= 1)) {
+    try {
+      await reloadPersonsAndCategories();
+    } catch (e) {}
+  }
+  renderQuickBuyerPills();
   updateQuickTotalDisplay();
 }
 
@@ -515,11 +546,13 @@ function updateQuickTotalDisplay() {
 }
 
 function setupCaptureHandlers() {
+  const quickBuyer = document.getElementById('quick-buyer');
   const veganInput = document.getElementById('quick-vegan');
   const nonVeganInput = document.getElementById('quick-non-vegan');
   const btnQuickSubmit = document.getElementById('btn-quick-submit');
   const btnManual = document.getElementById('btn-manual-receipt');
 
+  if (quickBuyer) quickBuyer.onchange = renderQuickBuyerPills;
   if (veganInput) veganInput.oninput = updateQuickTotalDisplay;
   if (nonVeganInput) nonVeganInput.oninput = updateQuickTotalDisplay;
 

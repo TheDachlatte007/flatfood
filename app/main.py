@@ -917,11 +917,11 @@ if WEB_DIR.is_dir():
 
     @app.get("/")
     def index():
-        return FileResponse(WEB_DIR / "index.html")
+        return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/{full_path:path}")
     def spa_fallback(full_path: str):
         file = WEB_DIR / full_path
         if file.is_file():
             return FileResponse(file)
-        return FileResponse(WEB_DIR / "index.html")
+        return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})

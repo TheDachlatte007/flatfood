@@ -1,8 +1,8 @@
-const CACHE_NAME = 'flatfood-v3';
+const CACHE_NAME = 'flatfood-v4';
 const APP_SHELL = [
   '/',
-  '/static/css/style.css',
-  '/static/js/app.js',
+  '/static/css/style.css?v=4',
+  '/static/js/app.js?v=4',
   '/static/vendor/chart.umd.min.js',
   '/static/icons/icon.svg',
   '/static/manifest.webmanifest'
@@ -32,17 +32,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static shell: stale-while-revalidate
+  // Static shell: network-first so new deployments take effect immediately
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const fetched = fetch(event.request).then((resp) => {
+    fetch(event.request)
+      .then((resp) => {
         if (resp && resp.status === 200) {
           const clone = resp.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         }
         return resp;
-      }).catch(() => cached);
-      return cached || fetched;
-    })
+      })
+      .catch(() => caches.match(event.request))
   );
 });
