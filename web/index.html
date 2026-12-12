@@ -7,7 +7,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#16a34a">
-  <link rel="stylesheet" href="/static/css/style.css?v=5">
+  <link rel="stylesheet" href="/static/css/style.css?v=6">
   <script src="/static/vendor/chart.umd.min.js"></script>
 </head>
 <body>
@@ -128,6 +128,7 @@
               <button class="dropdown-item" id="action-open-days">📅 Tage anpassen</button>
               <button class="dropdown-item" id="action-copy-days">📋 Vormonatstage übernehmen</button>
               <button class="dropdown-item" id="action-new-payment">💶 Zahlung erfassen</button>
+              <a href="/api/backup/excel" class="dropdown-item" style="text-decoration:none;">📊 Excel-Backup (.xlsx)</a>
               <button class="dropdown-item" id="action-print">🖨️ Druckansicht / Export</button>
             </div>
           </div>
@@ -444,6 +445,7 @@
           Lade die gesamte SQLite-Datenbank mit 1 Klick auf deinen PC herunter oder stelle einen früheren Stand per Upload sofort wieder her.
         </div>
         <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+          <a href="/api/backup/excel" class="btn btn-primary">📊 Excel-Backup (alle Monate .xlsx)</a>
           <a href="/api/backup/sqlite" class="btn btn-secondary">⬇️ SQLite Datenbank herunterladen</a>
           <a href="/api/backup/json" target="_blank" class="btn btn-secondary">⬇️ JSON Export</a>
           <button id="btn-restore-db" class="btn btn-secondary" style="border-color:var(--warning); color:#fde68a;">
@@ -595,6 +597,6 @@
   <!-- Toast Container -->
   <div id="toast-container"></div>
 
-  <script src="/static/js/app.js?v=5"></script>
+  <script src="/static/js/app.js?v=6"></script>
 </body>
 </html>

@@ -311,3 +311,75 @@ def test_full_month_settlement_lifecycle(client):
     pay_id = m2["payments"][0]["id"]
     rd = client.delete(f"/api/payments/{pay_id}")
     assert rd.status_code == 200
+
+
+def test_backup_excel_aggregated_workbook(client):
+    from openpyxl import load_workbook
+
+    p_d = client.post("/api/persons", json={"name": "Daniel", "tags": []}).json()
+    p_m = client.post("/api/persons", json={"name": "Max", "tags": ["tierisch"]}).json()
+    p_t = client.post("/api/persons", json={"name": "Tim", "tags": ["tierisch"]}).json()
+
+    # November 2026: In-Town (vegan + tierisch) + Zeitlos + presence + payment
+    assert client.post("/api/receipts/quick", json={
+        "buyer_id": p_m["id"], "month_id": "2026-11", "store": "Edeka",
+        "split_mode": "tmm", "vegan_cents": 6000, "non_vegan_cents": 4000, "confirm": True
+    }).status_code == 200
+    assert client.post("/api/receipts/quick", json={
+        "buyer_id": p_d["id"], "month_id": "2026-11", "store": "Drogerie",
+        "split_mode": "equal", "vegan_cents": 3000, "non_vegan_cents": 0, "confirm": True
+    }).status_code == 200
+    assert client.post("/api/months/2026-11/presence", json={
+        "days": {p_d["id"]: 20, p_m["id"]: 25, p_t["id"]: 15}
+    }).status_code == 200
+    assert client.post("/api/payments", json={
+        "month_id": "2026-11", "from_id": p_t["id"], "to_id": p_m["id"], "cents": 1500, "note": "PayPal"
+    }).status_code == 200
+
+    # December 2026: one In-Town receipt
+    assert client.post("/api/receipts/quick", json={
+        "buyer_id": p_d["id"], "month_id": "2026-12", "store": "Rewe",
+        "split_mode": "tmm", "vegan_cents": 2500, "non_vegan_cents": 0, "confirm": True
+    }).status_code == 200
+
+    resp = client.get("/api/backup/excel")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    assert ".xlsx" in resp.headers.get("content-disposition", "")
+
+    wb = load_workbook(io.BytesIO(resp.content), data_only=False)
+    assert wb.sheetnames == ["Übersicht", "Dez26", "Nov26"]
+
+    # Check Übersicht references & English formulas
+    ov = wb["Übersicht"]
+    assert ov["A5"].value == "2026-12"
+    assert ov["B5"].value == "Dez26"
+    assert ov["A6"].value == "2026-11"
+    assert ov["B6"].value == "Nov26"
+    assert ov["F6"].value == "='Nov26'!E9"
+    assert ov["A7"].value == "GESAMT"
+    assert ov["J7"].value == "=SUM(J5:J6)"
+
+    # Check Nov26 formulas and seeded rows
+    nov = wb["Nov26"]
+    assert nov["B3"].value == 30
+    assert nov["D6"].value == "=MAX(0,$B$3-C6)"
+    assert isinstance(nov["E6"].value, str) and nov["E6"].value.startswith("=SUMIFS(")
+    assert nov["O9"].value == "=SUM(O6:O8)"
+
+    # Collect all formulas across workbook to ensure valid English OOXML (no localized SUMME)
+    all_values = [
+        cell.value
+        for sheet in wb.worksheets
+        for row in sheet.iter_rows()
+        for cell in row
+        if isinstance(cell.value, str)
+    ]
+    formulas = [v for v in all_values if v.startswith("=")]
+    assert len(formulas) > 20
+    assert all("SUMME" not in f for f in formulas)
+    assert any("Edeka" == v for v in all_values)
+    assert any("Drogerie" == v for v in all_values)
+    assert any("PayPal" == v for v in all_values)

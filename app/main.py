@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from .config import APP_VERSION, SEED_CSV, WEB_DIR, Settings, load_settings
 from .db import connect, import_seed, init_db, loads
+from .excel_export import build_aggregated_excel
 from .matching import normalize
 from .parsers import ParserError, make_parser
 from .parsers.base import ParsedReceipt
@@ -908,6 +909,18 @@ def api_backup_json(conn=Depends(get_db)):
         "products": [dict(r) for r in conn.execute("SELECT * FROM product ORDER BY id")],
     }
     return JSONResponse(data)
+
+
+@app.get("/api/backup/excel")
+def api_backup_excel(conn=Depends(get_db)):
+    xlsx_bytes = build_aggregated_excel(conn)
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="flatfood_abrechnung_{dt.date.today().isoformat()}.xlsx"'
+        },
+    )
 
 
 # --------------------------------------------------------------------------- Static Files / PWA
