@@ -194,6 +194,7 @@ async function loadDashboard() {
   try {
     const month = await api(`/api/months/${state.currentMonth}`);
     renderDashboardKPIs(month);
+    renderDashboardWarnings(month);
     renderTransfers(month);
     renderPersonCards(month);
     renderExcelTable(month);
@@ -201,6 +202,40 @@ async function loadDashboard() {
   } catch (err) {
     console.error(err);
   }
+}
+
+function renderDashboardWarnings(month) {
+  const container = document.getElementById('dashboard-warnings');
+  if (!container) return;
+  const warnings = month.warnings || [];
+  container.innerHTML = '';
+  if (warnings.length === 0) {
+    container.style.display = 'none';
+    return;
+  }
+
+  const grouped = new Map();
+  warnings.forEach((w) => {
+    const key = `${w.code || ''}|${w.message || ''}`;
+    const entry = grouped.get(key) || { code: w.code || '', message: w.message || '', count: 0 };
+    entry.count += 1;
+    grouped.set(key, entry);
+  });
+
+  grouped.forEach((entry) => {
+    const div = document.createElement('div');
+    div.className = entry.code === 'no_participant' ? 'alert alert-error' : 'alert alert-warn';
+    const countSuffix = entry.count > 1 ? ` (${entry.count}×)` : '';
+    let hint = '';
+    if (entry.code === 'no_participant') {
+      hint = ' — Bitte im Setup die Tags (z. B. "tierisch") prüfen.';
+    } else if (entry.code === 'no_days') {
+      hint = ' — Bitte unter "Tage eintragen" die Anwesenheit pflegen.';
+    }
+    div.textContent = `⚠️ ${entry.message}${countSuffix}${hint}`;
+    container.appendChild(div);
+  });
+  container.style.display = 'flex';
 }
 
 function renderDashboardKPIs(month) {
@@ -254,33 +289,32 @@ function renderTransfers(month) {
 
   if (!month.transfers || month.transfers.length === 0) {
     container.innerHTML = '<div style="color:var(--text-muted); font-size:0.9rem; padding:8px;">Alles ausgeglichen oder noch keine Belege.</div>';
-    return;
+  } else {
+    month.transfers.forEach((t) => {
+      const div = document.createElement('div');
+      div.className = 'transfer-item';
+      div.innerHTML = `
+        <div class="transfer-flow">
+          <span style="color:#f87171;">${t.from_name}</span>
+          <span class="transfer-arrow">➔</span>
+          <span style="color:#22c55e;">${t.to_name}</span>
+        </div>
+        <div class="transfer-action">
+          <span style="font-weight:800; font-size:1.05rem;">${fmtEur(t.cents)}</span>
+          <button class="btn btn-secondary btn-sm btn-pay" data-from="${t.from_id}" data-to="${t.to_id}" data-amount="${(t.cents/100).toFixed(2)}">
+            Zahlung erfassen
+          </button>
+        </div>
+      `;
+      container.appendChild(div);
+    });
+
+    container.querySelectorAll('.btn-pay').forEach((btn) => {
+      btn.onclick = () => {
+        openPaymentModal(btn.dataset.from, btn.dataset.to, btn.dataset.amount);
+      };
+    });
   }
-
-  month.transfers.forEach((t) => {
-    const div = document.createElement('div');
-    div.className = 'transfer-item';
-    div.innerHTML = `
-      <div class="transfer-flow">
-        <span style="color:#f87171;">${t.from_name}</span>
-        <span class="transfer-arrow">➔</span>
-        <span style="color:#22c55e;">${t.to_name}</span>
-      </div>
-      <div class="transfer-action">
-        <span style="font-weight:800; font-size:1.05rem;">${fmtEur(t.cents)}</span>
-        <button class="btn btn-secondary btn-sm btn-pay" data-from="${t.from_id}" data-to="${t.to_id}" data-amount="${(t.cents/100).toFixed(2)}">
-          Zahlung erfassen
-        </button>
-      </div>
-    `;
-    container.appendChild(div);
-  });
-
-  container.querySelectorAll('.btn-pay').forEach((btn) => {
-    btn.onclick = () => {
-      openPaymentModal(btn.dataset.from, btn.dataset.to, btn.dataset.amount);
-    };
-  });
 
   const payList = document.getElementById('payments-list');
   if (payList) {
@@ -402,7 +436,7 @@ function renderExcelTable(month) {
       <td style="text-align:right; font-weight:600;">${p.days}</td>
       <td style="text-align:right;">
         <div>${fmtEur(p.in_town_haben ?? p.haben)}</div>
-        <div style="font-size:0.72rem; color:var(--text-muted);">🌱 ${fmtEur(p.vegan_haben || 0)} · 🥩 ${fmtEur(p.non_vegan_haben || 0)}</div>
+        <div style="font-size:0.72rem; color:var(--text-muted);">🌱 ${fmtEur(p.in_town_vegan_haben ?? p.vegan_haben ?? 0)} · 🥩 ${fmtEur(p.in_town_non_vegan_haben ?? p.non_vegan_haben ?? 0)}</div>
       </td>
       <td style="text-align:right;">${fmtEur(p.in_town_soll ?? p.soll)}</td>
       <td style="text-align:right;" class="${zeitlosClass}">${zeitlosSaldo > 0 ? '+' : ''}${fmtEur(zeitlosSaldo)}</td>
@@ -528,6 +562,8 @@ function setupCaptureHandlers() {
       await updateMonthSelector();
       veganInput.value = '';
       nonVeganInput.value = '';
+      document.getElementById('quick-split-mode').value = 'tmm';
+      document.getElementById('quick-date').value = '';
       document.getElementById('quick-store').value = '';
       document.getElementById('quick-note').value = '';
       updateQuickTotalDisplay();

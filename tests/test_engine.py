@@ -177,3 +177,29 @@ def test_engine_vegan_vs_tierisch_quick_schema():
     assert res.persons[1].saldo == -2500
     assert res.persons[3].saldo == -4000
     assert res.persons[2].saldo == 6500
+
+
+def test_engine_in_town_vegan_haben_excludes_zeitlos():
+    persons = [
+        PersonIn(1, "Daniel", frozenset()),
+        PersonIn(2, "Max", frozenset(["tierisch"])),
+    ]
+    days = {1: 20, 2: 20}
+    cats = {
+        1: CategoryIn(1, None, "shared"),
+        2: CategoryIn(2, "tierisch", "shared"),
+    }
+    items = [
+        ItemIn(1, 5000, 1, buyer_id=2, split_mode="tmm"),
+        ItemIn(2, 3000, 2, buyer_id=2, split_mode="tmm"),
+        ItemIn(3, 1200, 1, buyer_id=2, split_mode="equal"),
+    ]
+    res = compute_month(persons, days, cats, items)
+    p2 = res.persons[2]
+    assert p2.in_town_haben == 8000
+    assert p2.in_town_vegan_haben == 5000
+    assert p2.in_town_non_vegan_haben == 3000
+    assert p2.in_town_vegan_haben + p2.in_town_non_vegan_haben == p2.in_town_haben
+    assert p2.vegan_haben == 6200
+    assert p2.non_vegan_haben == 3000
+    assert p2.vegan_haben + p2.non_vegan_haben == p2.haben

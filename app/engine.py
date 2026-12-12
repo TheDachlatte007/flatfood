@@ -69,6 +69,8 @@ class PersonResult:
     received: int = 0      # settlement payments received
     in_town_haben: int = 0
     in_town_soll: int = 0
+    in_town_vegan_haben: int = 0
+    in_town_non_vegan_haben: int = 0
     zeitlos_haben: int = 0
     zeitlos_soll: int = 0
     vegan_haben: int = 0
@@ -215,8 +217,10 @@ def compute_month(
             buyer.in_town_haben += item.price_cents
             in_town_total += item.price_cents
             if is_non_vegan:
+                buyer.in_town_non_vegan_haben += item.price_cents
                 non_vegan_total += item.price_cents
             else:
+                buyer.in_town_vegan_haben += item.price_cents
                 vegan_total += item.price_cents
         if is_non_vegan:
             buyer.non_vegan_haben += item.price_cents

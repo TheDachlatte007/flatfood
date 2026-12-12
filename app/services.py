@@ -555,6 +555,7 @@ def month_summary(conn: sqlite3.Connection, month_id: str) -> dict:
             "days": r.days, "days_na": max(0, dim - r.days), "days_set": p["id"] in days,
             "soll": r.soll, "haben": r.haben, "private": r.private,
             "in_town_haben": r.in_town_haben, "in_town_soll": r.in_town_soll,
+            "in_town_vegan_haben": r.in_town_vegan_haben, "in_town_non_vegan_haben": r.in_town_non_vegan_haben,
             "zeitlos_haben": r.zeitlos_haben, "zeitlos_soll": r.zeitlos_soll, "zeitlos_saldo": r.zeitlos_saldo,
             "vegan_haben": r.vegan_haben, "vegan_soll": r.vegan_soll,
             "non_vegan_haben": r.non_vegan_haben, "non_vegan_soll": r.non_vegan_soll,

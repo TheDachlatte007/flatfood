@@ -1,4 +1,4 @@
-const CACHE_NAME = 'flatfood-v2';
+const CACHE_NAME = 'flatfood-v3';
 const APP_SHELL = [
   '/',
   '/static/css/style.css',
