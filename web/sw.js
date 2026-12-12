@@ -1,8 +1,8 @@
-const CACHE_NAME = 'flatfood-v4';
+const CACHE_NAME = 'flatfood-v5';
 const APP_SHELL = [
   '/',
-  '/static/css/style.css?v=4',
-  '/static/js/app.js?v=4',
+  '/static/css/style.css?v=5',
+  '/static/js/app.js?v=5',
   '/static/vendor/chart.umd.min.js',
   '/static/icons/icon.svg',
   '/static/manifest.webmanifest'

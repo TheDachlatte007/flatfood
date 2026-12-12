@@ -7,7 +7,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
   <meta name="theme-color" content="#16a34a">
-  <link rel="stylesheet" href="/static/css/style.css?v=4">
+  <link rel="stylesheet" href="/static/css/style.css?v=5">
   <script src="/static/vendor/chart.umd.min.js"></script>
 </head>
 <body>
@@ -214,8 +214,9 @@
             <input type="text" id="quick-store" class="form-control" placeholder="z. B. Edeka, Rewe, Zettel #1">
           </div>
           <div class="form-group">
-            <label class="form-label">Kaufdatum (optional)</label>
-            <input type="date" id="quick-date" class="form-control">
+            <label class="form-label">Abrechnungsmonat (dauerhaft)</label>
+            <input type="month" id="quick-month" class="form-control">
+            <div style="font-size:0.72rem; color:var(--text-muted); margin-top:4px;">Bleibt für alle folgenden Belege aktiv (z. B. 11/26 – kein einzelner Tag nötig)</div>
           </div>
         </div>
 
@@ -594,6 +595,6 @@
   <!-- Toast Container -->
   <div id="toast-container"></div>
 
-  <script src="/static/js/app.js?v=4"></script>
+  <script src="/static/js/app.js?v=5"></script>
 </body>
 </html>

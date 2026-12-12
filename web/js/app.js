@@ -29,6 +29,26 @@ function parseCents(eurStr) {
   return isNaN(num) ? 0 : Math.round(num * 100);
 }
 
+function fmtMonthShort(monthId) {
+  if (!monthId || !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthId)) return monthId || '-';
+  const [y, m] = monthId.split('-');
+  return `${m}/${y.slice(2)}`;
+}
+
+function setCurrentMonth(monthId) {
+  if (!monthId || !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthId)) return;
+  state.currentMonth = monthId;
+  try {
+    localStorage.setItem('flatfood_selected_month', monthId);
+  } catch (e) {}
+  const headerSel = document.getElementById('month-selector');
+  if (headerSel && headerSel.value !== monthId) headerSel.value = monthId;
+  const quickMonth = document.getElementById('quick-month');
+  if (quickMonth && quickMonth.value !== monthId) quickMonth.value = monthId;
+  const badge = document.getElementById('quick-month-badge');
+  if (badge) badge.textContent = `Monat: ${fmtMonthShort(monthId)}`;
+}
+
 function toast(message, type = 'info') {
   const container = document.getElementById('toast-container');
   const t = document.createElement('div');
@@ -110,7 +130,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 async function initAppData() {
   try {
     state.meta = await api('/api/meta');
-    state.currentMonth = state.meta.current_month;
+    let savedMonth = null;
+    try {
+      savedMonth = localStorage.getItem('flatfood_selected_month');
+    } catch (e) {}
+    const initialMonth = (savedMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(savedMonth))
+      ? savedMonth
+      : state.meta.current_month;
+    setCurrentMonth(initialMonth);
     await reloadPersonsAndCategories();
     await updateMonthSelector();
   } catch (e) {
@@ -524,7 +551,11 @@ function renderQuickBuyerPills() {
 async function refreshQuickCaptureForm() {
   const badge = document.getElementById('quick-month-badge');
   if (badge) {
-    badge.textContent = `Monat: ${state.currentMonth}`;
+    badge.textContent = `Monat: ${fmtMonthShort(state.currentMonth)}`;
+  }
+  const quickMonth = document.getElementById('quick-month');
+  if (quickMonth && state.currentMonth) {
+    quickMonth.value = state.currentMonth;
   }
   const quickBuyer = document.getElementById('quick-buyer');
   if (state.persons.length === 0 || (quickBuyer && quickBuyer.options.length <= 1)) {
@@ -547,12 +578,22 @@ function updateQuickTotalDisplay() {
 
 function setupCaptureHandlers() {
   const quickBuyer = document.getElementById('quick-buyer');
+  const quickMonth = document.getElementById('quick-month');
   const veganInput = document.getElementById('quick-vegan');
   const nonVeganInput = document.getElementById('quick-non-vegan');
   const btnQuickSubmit = document.getElementById('btn-quick-submit');
   const btnManual = document.getElementById('btn-manual-receipt');
 
   if (quickBuyer) quickBuyer.onchange = renderQuickBuyerPills;
+  if (quickMonth) {
+    quickMonth.onchange = (e) => {
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(e.target.value)) {
+        e.target.value = state.currentMonth;
+        return;
+      }
+      setCurrentMonth(e.target.value);
+    };
+  }
   if (veganInput) veganInput.oninput = updateQuickTotalDisplay;
   if (nonVeganInput) nonVeganInput.oninput = updateQuickTotalDisplay;
 
@@ -573,12 +614,14 @@ function setupCaptureHandlers() {
         toast('Bitte mindestens Vegangeld oder Nicht-Vegangeld eingeben.', 'error');
         return;
       }
+      const quickMonthVal = quickMonth ? quickMonth.value : '';
+      const monthId = /^\d{4}-(0[1-9]|1[0-2])$/.test(quickMonthVal) ? quickMonthVal : state.currentMonth;
       const payload = {
         buyer_id: buyerId,
-        month_id: state.currentMonth,
+        month_id: monthId,
         split_mode: document.getElementById('quick-split-mode').value || 'tmm',
         store: document.getElementById('quick-store').value.trim() || null,
-        date: document.getElementById('quick-date').value || null,
+        date: null,
         note: document.getElementById('quick-note').value.trim() || null,
         vegan_cents: veganCents,
         non_vegan_cents: nonVeganCents,
@@ -591,16 +634,15 @@ function setupCaptureHandlers() {
         body: JSON.stringify(payload)
       });
 
-      state.currentMonth = rec.month_id;
+      setCurrentMonth(rec.month_id);
       await updateMonthSelector();
       veganInput.value = '';
       nonVeganInput.value = '';
       document.getElementById('quick-split-mode').value = 'tmm';
-      document.getElementById('quick-date').value = '';
       document.getElementById('quick-store').value = '';
       document.getElementById('quick-note').value = '';
       updateQuickTotalDisplay();
-      toast(`Beleg über ${fmtEur(rec.total_cents)} gespeichert & verbucht!`, 'success');
+      toast(`Beleg über ${fmtEur(rec.total_cents)} (${fmtMonthShort(rec.month_id)}) gespeichert & verbucht!`, 'success');
     };
   }
 
@@ -821,7 +863,7 @@ async function loadReceipts() {
           ${r.has_image ? '<span title="Foto vorhanden">🖼️</span>' : ''}
         </div>
         <div style="font-size:0.8rem; color:var(--text-muted); display:flex; gap:8px; margin-top:2px; flex-wrap:wrap;">
-          <span>📅 ${r.date || r.created_at.slice(0, 10)}</span>
+          <span>📅 ${r.date || fmtMonthShort(r.month_id)}</span>
           <span>👤 ${escapeHtml(r.buyer_name || 'Kein Käufer')}</span>
           ${veganPart}
           ${nonVeganPart}
@@ -1203,7 +1245,7 @@ function setupEventListeners() {
       e.target.value = state.currentMonth;
       return;
     }
-    state.currentMonth = e.target.value;
+    setCurrentMonth(e.target.value);
     navigate(window.location.hash || '#dashboard');
   };
 
